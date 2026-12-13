@@ -7,36 +7,51 @@
  */
 
 .ext-container[data-ext-name="gateway"] {
-    --gw-line: var(--border-color, #d8dbe0);
+    --gw-line: var(--border, #d8dbe0);
     --gw-muted: var(--text-secondary, #6b7280);
-    --gw-accent: var(--accent-color, #2563eb);
-    --gw-ok: var(--success-color, #0a7d43);
-    --gw-warn: var(--warning-color, #a15c00);
-    --gw-bad: var(--danger-color, #b42318);
-    font-size: 14px;
+    --gw-accent: var(--accent, #2563eb);
+    --gw-accent-hover: var(--accent-hover, #1d4ed8);
+    --gw-on-accent: var(--on-accent, #fff);
+    --gw-ok: var(--success, #0a7d43);
+    --gw-warn: var(--warning, #a15c00);
+    --gw-bad: var(--error, #b42318);
+    --gw-surface: var(--bg-secondary, #fff);
+    --gw-surface-2: var(--bg-primary, #fafafa);
+    --gw-sunken: var(--bg-sunken, #f4f1ec);
+    --gw-radius: var(--radius-md, 8px);
+    --gw-radius-sm: var(--radius-sm, 6px);
+    font-size: var(--text-body, 14px);
 }
 
 .ext-container[data-ext-name="gateway"] .gw-tabs {
-    display: flex;
-    gap: 4px;
-    border-bottom: 1px solid var(--gw-line);
+    display: inline-flex;
+    gap: 2px;
+    padding: 3px;
     margin-bottom: 16px;
+    background: var(--gw-sunken);
+    border: 1px solid var(--gw-line);
+    border-radius: var(--gw-radius);
 }
 
 .ext-container[data-ext-name="gateway"] .gw-tab {
     border: 0;
     background: none;
-    padding: 10px 14px;
+    padding: 5px 14px;
+    border-radius: calc(var(--gw-radius) - 3px);
     cursor: pointer;
     color: var(--gw-muted);
-    border-bottom: 2px solid transparent;
     font: inherit;
+    font-size: var(--text-small, 12px);
+    font-weight: 500;
+    transition: var(--transition, all .2s ease);
 }
 
+.ext-container[data-ext-name="gateway"] .gw-tab:hover { color: var(--text-primary, inherit); }
+
 .ext-container[data-ext-name="gateway"] .gw-tab-active {
-    color: inherit;
-    border-bottom-color: var(--gw-accent);
-    font-weight: 600;
+    background: var(--gw-surface);
+    color: var(--text-primary, inherit);
+    box-shadow: var(--shadow-sm, 0 1px 3px rgb(0 0 0 / 6%));
 }
 
 .ext-container[data-ext-name="gateway"] .gw-panel-head {
@@ -248,4 +263,128 @@
     font-size: 12px;
     max-width: 280px;
     word-break: break-word;
+}
+
+/* ---------- Panel integration: the pane is a card, not a bare page ------ */
+.ext-container[data-ext-name="gateway"] .gw-pane {
+    background: var(--gw-surface);
+    border: 1px solid var(--gw-line);
+    border-radius: var(--gw-radius);
+    box-shadow: var(--shadow-sm, 0 1px 3px rgb(0 0 0 / 6%));
+    padding: 20px 24px 24px;
+}
+
+.ext-container[data-ext-name="gateway"] .gw-panel-title {
+    font-size: var(--text-body, 14px);
+    font-weight: 600;
+    letter-spacing: var(--tracking-heading, -.01em);
+}
+
+.ext-container[data-ext-name="gateway"] .gw-hint {
+    font-size: var(--text-small, 12px);
+    line-height: 1.5;
+}
+
+.ext-container[data-ext-name="gateway"] .gw-table th {
+    background: var(--gw-surface-2);
+    font-size: var(--text-micro, 11px);
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-micro, .06em);
+}
+
+.ext-container[data-ext-name="gateway"] .gw-table td { font-size: var(--text-body, 14px); }
+.ext-container[data-ext-name="gateway"] .gw-table tbody tr:hover td {
+    background: color-mix(in srgb, var(--text-primary, #111) 4%, var(--gw-surface));
+}
+
+.ext-container[data-ext-name="gateway"] .gw-btn {
+    border-radius: var(--gw-radius-sm);
+    padding: 5px 10px;
+    font-size: var(--text-small, 12px);
+    font-weight: 500;
+    background: var(--gw-surface-2);
+    transition: var(--transition, all .2s ease);
+}
+.ext-container[data-ext-name="gateway"] .gw-btn:hover:not(:disabled) {
+    background: var(--bg-hover, #eee);
+    border-color: var(--border-strong, var(--gw-line));
+}
+.ext-container[data-ext-name="gateway"] .gw-btn-primary {
+    background: var(--gw-accent);
+    border-color: var(--gw-accent);
+    color: var(--gw-on-accent);
+    font-weight: 600;
+}
+.ext-container[data-ext-name="gateway"] .gw-btn-primary:hover:not(:disabled) {
+    background: var(--gw-accent-hover);
+    border-color: var(--gw-accent-hover);
+}
+.ext-container[data-ext-name="gateway"] .gw-btn-danger {
+    color: var(--gw-bad);
+    border-color: var(--gw-line);
+    background: transparent;
+}
+.ext-container[data-ext-name="gateway"] .gw-btn-danger:hover:not(:disabled) {
+    background: var(--error-light, rgb(180 35 24 / 8%));
+    border-color: var(--gw-bad);
+}
+
+/* Form: two columns, the overrides row and the actions span both. */
+.ext-container[data-ext-name="gateway"] .gw-form {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 18px;
+    align-items: start;
+    margin-top: 20px;
+    padding-top: 18px;
+    border-top: 1px solid var(--gw-line);
+}
+.ext-container[data-ext-name="gateway"] .gw-form .gw-field { min-width: 0; }
+.ext-container[data-ext-name="gateway"] .gw-form .gw-field:nth-child(3),
+.ext-container[data-ext-name="gateway"] .gw-form .gw-actions { grid-column: 1 / -1; }
+.ext-container[data-ext-name="gateway"] .gw-form .gw-actions { justify-content: flex-end; }
+.ext-container[data-ext-name="gateway"] .gw-form textarea { min-height: 72px; resize: vertical; }
+.ext-container[data-ext-name="gateway"] .gw-field > span {
+    font-size: var(--text-small, 12px);
+    font-weight: 500;
+}
+.ext-container[data-ext-name="gateway"] .gw-field input,
+.ext-container[data-ext-name="gateway"] .gw-field select,
+.ext-container[data-ext-name="gateway"] .gw-field textarea {
+    background: var(--gw-surface-2);
+    font-size: var(--text-body, 14px);
+}
+.ext-container[data-ext-name="gateway"] .gw-field input:focus,
+.ext-container[data-ext-name="gateway"] .gw-field textarea:focus {
+    outline: none;
+    border-color: var(--gw-accent);
+    box-shadow: 0 0 0 2px var(--accent-light, rgb(0 0 0 / 6%));
+}
+
+/* Empty state: centred, on the sunken surface, with a hint line. */
+.ext-container[data-ext-name="gateway"] .gw-empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 28px 16px;
+    margin: 4px 0 0;
+    text-align: center;
+    color: var(--gw-muted);
+    background: var(--gw-sunken);
+    border: 1px dashed var(--gw-line);
+    border-radius: var(--gw-radius);
+}
+.ext-container[data-ext-name="gateway"] .gw-empty-title {
+    color: var(--text-primary, inherit);
+    font-size: var(--text-body, 14px);
+    font-weight: 600;
+}
+.ext-container[data-ext-name="gateway"] .gw-empty-hint { font-size: var(--text-small, 12px); }
+
+.ext-container[data-ext-name="gateway"] .gw-secret-card {
+    background: var(--gw-surface-2);
+    box-shadow: none;
+    border-radius: var(--gw-radius);
 }

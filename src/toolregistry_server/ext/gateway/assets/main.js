@@ -14,6 +14,9 @@ const STRINGS = {
         'gw.tab.sources': 'Sources',
         'gw.refresh': 'Refresh',
         'gw.empty': 'Nothing to show',
+        'gw.emptyHint': 'Items appear here once they are created.',
+        'gw.unavailable.frontends': 'The frontend registry is not available in this deployment; start the server in gateway mode to manage frontends.',
+        'gw.unavailable.sources': 'Runtime sources are not available in this deployment; start the server in gateway mode to manage sources.',
         'gw.loading': 'Loading…',
         'gw.error': 'Request failed: {message}',
         'gw.copy': 'Copy',
@@ -86,6 +89,9 @@ const STRINGS = {
         'gw.tab.sources': '来源',
         'gw.refresh': '刷新',
         'gw.empty': '暂无内容',
+        'gw.emptyHint': '创建之后会显示在这里。',
+        'gw.unavailable.frontends': '此部署未启用前端注册表；以网关模式启动服务后可在面板管理前端。',
+        'gw.unavailable.sources': '此部署未启用运行时来源；以网关模式启动服务后可在面板管理来源。',
         'gw.loading': '加载中…',
         'gw.error': '请求失败：{message}',
         'gw.copy': '复制',
@@ -155,6 +161,7 @@ const STRINGS = {
 };
 
 const state = {
+    available: { frontends: true, sources: true },
     lang: 'en',
     tab: 'keys',
     keys: [],
@@ -213,7 +220,12 @@ function message(text, kind) {
 }
 
 function table(headers, rows) {
-    if (!rows.length) return el('p', { class: 'gw-empty', text: T('gw.empty') });
+    if (!rows.length) {
+        return el('div', { class: 'gw-empty-state' }, [
+            el('div', { class: 'gw-empty-title', text: T('gw.empty') }),
+            el('div', { class: 'gw-empty-hint', text: T('gw.emptyHint') }),
+        ]);
+    }
     return el('div', { class: 'gw-table-wrap' }, [
         el('table', { class: 'gw-table' }, [
             el('thead', {}, [
@@ -550,7 +562,12 @@ async function loadFrontends() {
         state.frontends = data.frontends || [];
         renderFrontends();
     } catch (error) {
-        host.replaceChildren(message(error.message, 'error'));
+        const text = String(error.message || error);
+        host.replaceChildren(
+            /no frontend registry|503/i.test(text)
+                ? message(T('gw.unavailable.frontends'), 'info')
+                : message(text, 'error'),
+        );
     }
 }
 
@@ -689,7 +706,12 @@ async function loadSources() {
         state.sources = data.sources || [];
         renderSources();
     } catch (error) {
-        host.replaceChildren(message(error.message, 'error'));
+        const text = String(error.message || error);
+        host.replaceChildren(
+            /no source manager|503/i.test(text)
+                ? message(T('gw.unavailable.sources'), 'info')
+                : message(text, 'error'),
+        );
     }
 }
 
@@ -769,7 +791,7 @@ function renderTabs() {
         ['keys', 'gw.tab.keys'],
         ['frontends', 'gw.tab.frontends'],
         ['sources', 'gw.tab.sources'],
-    ];
+    ].filter(([name]) => state.available[name] !== false);
     const bar = el('div', { class: 'gw-tabs', role: 'tablist' }, tabs.map(([name, key]) => (
         el('button', {
             class: 'gw-tab' + (state.tab === name ? ' gw-tab-active' : ''),
@@ -817,25 +839,34 @@ export async function register({ container, api, i18n }) {
     root = container;
     client = api;
     state.lang = (i18n && i18n.lang) === 'zh' ? 'zh' : 'en';
+    // A hub panel mounts this extension with keys only; gateway mode wires the
+    // frontend registry and source manager.  Probe once so a page that would
+    // answer 503 is not offered at all.
+    await Promise.all([
+        api.get('/frontends').then(() => { state.available.frontends = true; }).catch(() => { state.available.frontends = false; }),
+        api.get('/sources').then(() => { state.available.sources = true; }).catch(() => { state.available.sources = false; }),
+    ]).catch(() => {});
     render();
     await refreshCurrent();
     document.addEventListener('keydown', onKeyDown);
 
-    // The extension contract has no language-change callback yet, so follow
-    // the shell's own switcher and re-render when it changes.
+    // Follow the shell's language control.  Newer shells dispatch
+    // ``toolregistry:lang`` (the switcher is a toggle button); an older shell
+    // still exposes the ``#langSwitcher`` select.
+    onLanguageChange = (event) => {
+        const next = event && event.detail && event.detail.lang;
+        state.lang = next === 'zh' ? 'zh' : next === 'en' ? 'en' : state.lang;
+        render();
+        refreshCurrent();
+    };
+    document.addEventListener('toolregistry:lang', onLanguageChange);
     const switcher = document.getElementById('langSwitcher');
-    if (switcher) {
-        onLanguageChange = () => {
-            state.lang = switcher.value === 'zh' ? 'zh' : 'en';
-            render();
-            refreshCurrent();
-        };
-        switcher.addEventListener('change', onLanguageChange);
-    }
+    if (switcher) switcher.addEventListener('change', onLanguageChange);
 }
 
 export function unmount() {
     document.removeEventListener('keydown', onKeyDown);
+    if (onLanguageChange) document.removeEventListener('toolregistry:lang', onLanguageChange);
     const switcher = document.getElementById('langSwitcher');
     if (switcher && onLanguageChange) {
         switcher.removeEventListener('change', onLanguageChange);
