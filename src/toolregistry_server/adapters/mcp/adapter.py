@@ -18,6 +18,7 @@ import weakref
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
+from toolregistry import ValidationError
 from toolregistry.tool import Tool as _Tool
 
 from ..._vendor.structlog import get_logger
@@ -371,6 +372,30 @@ def _pre_coerce_bools(
     return result
 
 
+def _argument_error(tool_name: str, exc: Exception) -> Exception:
+    """Turn a schema validation failure into a client-visible error.
+
+    Only the validator's per-field messages are kept: they describe the
+    caller's own arguments against the published schema, so the client can
+    fix the call without seeing anything from inside the tool.
+
+    Args:
+        tool_name: Name of the tool whose arguments failed validation.
+        exc: The ``ValidationError`` raised by ``Tool.validate_parameters``.
+
+    Returns:
+        A ``ToolArgumentError`` naming the failing fields.
+    """
+    from ._compat import ToolArgumentError
+
+    messages = [
+        getattr(err, "message", None) or str(err)
+        for err in getattr(exc, "errors", None) or []
+    ]
+    reasons = "; ".join(messages) if messages else str(exc)
+    return ToolArgumentError(f"Invalid arguments for tool '{tool_name}': {reasons}")
+
+
 async def _execute_tool(
     route: Any,
     arguments: dict,
@@ -409,7 +434,10 @@ async def _execute_tool(
         # Use the Tool's built-in validator for coercion + stripping.
         # Pre-coerce string booleans that the core validator doesn't handle.
         arguments = _pre_coerce_bools(arguments, route.tool.parameters)
-        arguments = route.tool.validate_parameters(arguments)
+        try:
+            arguments = route.tool.validate_parameters(arguments)
+        except ValidationError as exc:
+            raise _argument_error(route.tool_name, exc) from exc
     else:
         # Session-injected tools skip validate_parameters because _session
         # is a required schema field that MCP clients never send — validation
@@ -807,6 +835,7 @@ async def _mcp_call_tool(
 
     from ._compat import (
         McpErrorClass,
+        ToolArgumentError,
         _get_mcp_error_code,
         make_mcp_error,
         tool_execution_error_message,
@@ -882,6 +911,15 @@ async def _mcp_call_tool(
         outcome = "busy" if _get_mcp_error_code(exc) == BUSY_ERROR_CODE else "error"
         reason = str(exc)
         call_error = exc
+        raise
+    except ToolArgumentError as exc:
+        # The caller's arguments failed the schema; the message holds only
+        # field names and validator reasons, so it goes back to the client
+        # as an ``isError`` result it can correct the call from.
+        outcome = "error"
+        reason = str(exc)
+        call_error = exc
+        logger.info("Tool arguments rejected", tool=tool_name, reason=reason)
         raise
     except Exception as e:
         outcome = "error"

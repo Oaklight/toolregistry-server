@@ -1401,6 +1401,64 @@ class TestParameterValidation:
             assert get_field(result, "is_error", "isError") is False
             assert "verbose=True(bool)" in result.content[0].text
 
+    @pytest.mark.asyncio
+    async def test_missing_required_arg_names_field(
+        self, route_table_with_search_tool: RouteTable
+    ) -> None:
+        """A missing required argument is reported to the client by name."""
+        server = route_table_to_mcp_server(route_table_with_search_tool)
+        async with create_test_client(server) as client:
+            result = await client.call_tool("search", {})
+        assert get_field(result, "is_error", "isError") is True
+        text = result.content[0].text
+        assert "Invalid arguments for tool 'search'" in text
+        assert "Missing required field 'query'" in text
+        assert "execution failed" not in text
+
+    @pytest.mark.asyncio
+    async def test_wrong_type_arg_names_field(
+        self, route_table_with_search_tool: RouteTable
+    ) -> None:
+        """A wrongly typed argument is reported to the client by name."""
+        server = route_table_to_mcp_server(route_table_with_search_tool)
+        async with create_test_client(server) as client:
+            result = await client.call_tool(
+                "search", {"query": "x", "max_results": "lots"}
+            )
+        assert get_field(result, "is_error", "isError") is True
+        text = result.content[0].text
+        assert "Invalid arguments for tool 'search'" in text
+        assert "max_results" in text
+        assert "Expected int" in text
+        assert "execution failed" not in text
+
+    @pytest.mark.asyncio
+    async def test_tool_body_error_still_hidden_after_validation(
+        self, mock_registry: MagicMock
+    ) -> None:
+        """Valid arguments reaching a raising tool body keep the stable message."""
+
+        def leaky(path: str) -> str:
+            """Raise an error carrying an internal path.
+
+            Args:
+                path: Any string.
+
+            Returns:
+                Never returns.
+            """
+            raise RuntimeError("/srv/secret/config.yaml unreadable")
+
+        mock_registry._tools = {"leaky": Tool.from_function(leaky)}
+        server = route_table_to_mcp_server(RouteTable(mock_registry))
+        async with create_test_client(server) as client:
+            result = await client.call_tool("leaky", {"path": "x"})
+        assert get_field(result, "is_error", "isError") is True
+        text = result.content[0].text
+        assert "Tool 'leaky' execution failed" in text
+        assert "/srv/secret" not in text
+        assert "Invalid arguments" not in text
+
 
 # ---------------------------------------------------------------------------
 # 9. tools/list cache hints (MCP spec 2026-07-28)
