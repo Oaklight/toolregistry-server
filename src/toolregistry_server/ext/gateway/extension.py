@@ -330,7 +330,7 @@ class GatewayAdminExtension:
     entry = f"assets/ext/{GATEWAY_EXTENSION_NAME}/main.js"
     styles = (f"assets/ext/{GATEWAY_EXTENSION_NAME}/gateway.css",)
     assets = _ASSETS_DIR
-    nav = {"group": "manage", "order": 20}
+    nav = {"group": "gateway", "order": 10}
     icon = (
         "<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' "
         "stroke-width='2' stroke-linecap='round' stroke-linejoin='round'>"

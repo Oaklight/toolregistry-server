@@ -790,7 +790,6 @@ function renderTabs() {
     const tabs = [
         ['keys', 'gw.tab.keys'],
         ['frontends', 'gw.tab.frontends'],
-        ['sources', 'gw.tab.sources'],
     ].filter(([name]) => state.available[name] !== false);
     const bar = el('div', { class: 'gw-tabs', role: 'tablist' }, tabs.map(([name, key]) => (
         el('button', {
@@ -816,7 +815,6 @@ function render() {
     const panes = {
         keys: el('div', { id: 'gw-keys', class: 'gw-pane', role: 'tabpanel' }),
         frontends: el('div', { id: 'gw-frontends', class: 'gw-pane', role: 'tabpanel' }),
-        sources: el('div', { id: 'gw-sources', class: 'gw-pane', role: 'tabpanel' }),
     };
     for (const [name, pane] of Object.entries(panes)) {
         pane.style.display = name === state.tab ? '' : 'none';
@@ -824,15 +822,14 @@ function render() {
     }
     root.appendChild(shell);
 
+    if (state.tab !== 'keys' && state.available.frontends === false) state.tab = 'keys';
     if (state.tab === 'keys') renderKeys();
-    else if (state.tab === 'frontends') renderFrontends();
-    else renderSources();
+    else renderFrontends();
 }
 
 async function refreshCurrent() {
     if (state.tab === 'keys') await loadKeys();
-    else if (state.tab === 'frontends') await loadFrontends();
-    else await loadSources();
+    else await loadFrontends();
 }
 
 export async function register({ container, api, i18n }) {
@@ -842,10 +839,9 @@ export async function register({ container, api, i18n }) {
     // A hub panel mounts this extension with keys only; gateway mode wires the
     // frontend registry and source manager.  Probe once so a page that would
     // answer 503 is not offered at all.
-    await Promise.all([
-        api.get('/frontends').then(() => { state.available.frontends = true; }).catch(() => { state.available.frontends = false; }),
-        api.get('/sources').then(() => { state.available.sources = true; }).catch(() => { state.available.sources = false; }),
-    ]).catch(() => {});
+    await api.get('/frontends')
+        .then(() => { state.available.frontends = true; })
+        .catch(() => { state.available.frontends = false; });
     render();
     await refreshCurrent();
     document.addEventListener('keydown', onKeyDown);
