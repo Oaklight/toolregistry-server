@@ -26,7 +26,10 @@ const STRINGS = {
         'gw.confirmRemove': 'Remove source "{detail}"? Its tools are unregistered.',
 
         'gw.keys.title': 'Client keys',
-        'gw.keys.hint': 'Inbound keys for the tool frontends. A secret is shown once, at creation.',
+        'gw.keys.hint': 'Inbound keys for the tool frontends. A secret is shown once, at creation. Tokens from API_BEARER_TOKEN are listed read-only.',
+        'gw.keys.envLabel': 'Environment token #{index}',
+        'gw.keys.envTag': 'env',
+        'gw.keys.unrestricted': 'Unrestricted',
         'gw.keys.label': 'Label',
         'gw.keys.scopes': 'Scopes',
         'gw.keys.scopesHint': 'Comma-separated namespaces; leave empty or omit to deny every tool.',
@@ -101,7 +104,10 @@ const STRINGS = {
         'gw.confirmRemove': '移除来源“{detail}”？其工具将被注销。',
 
         'gw.keys.title': '客户端密钥',
-        'gw.keys.hint': '工具前端的入站密钥。密钥只在创建时显示一次。',
+        'gw.keys.hint': '工具前端的入站密钥。密钥只在创建时显示一次。来自 API_BEARER_TOKEN 的密钥以只读方式列出。',
+        'gw.keys.envLabel': '环境变量密钥 #{index}',
+        'gw.keys.envTag': 'ENV',
+        'gw.keys.unrestricted': '不受限',
         'gw.keys.label': '名称',
         'gw.keys.scopes': '权限范围',
         'gw.keys.scopesHint': '以逗号分隔的命名空间；留空或省略表示拒绝所有工具。',
@@ -178,7 +184,11 @@ let onLanguageChange = null;
 
 function T(key, params) {
     const table = STRINGS[state.lang] || STRINGS.en;
-    let text = table[key] || STRINGS.en[key] || key;
+    // An intentionally empty translation (the Actions column header) must
+    // stay empty instead of falling back to the key.
+    let text = Object.prototype.hasOwnProperty.call(table, key)
+        ? table[key]
+        : (STRINGS.en[key] ?? key);
     if (params) {
         for (const [name, value] of Object.entries(params)) {
             text = text.replace('{' + name + '}', String(value));
@@ -333,7 +343,13 @@ function renderKeys() {
     }
 
     const rows = state.keys.map((record) => {
+        // Static tokens from API_BEARER_TOKEN have no database row: they are
+        // active, unrestricted and cannot be revoked from this panel.
+        const fromEnv = record.source === 'env';
         const status = keyStatus(record);
+        const label = fromEnv
+            ? T('gw.keys.envLabel', { index: record.env_index })
+            : (record.label || record.name || record.id || '');
         const revoke = el('button', {
             class: 'gw-btn gw-btn-danger',
             type: 'button',
@@ -341,18 +357,26 @@ function renderKeys() {
             onclick: () => revokeKey(record),
         });
         return el('tr', {}, [
-            el('td', { text: record.label || record.name || record.id || '' }),
+            el('td', { text: label }),
             el('td', {}, [
                 el('span', {
                     class: 'gw-mono',
-                    text: scopeText(record.scopes),
+                    text: fromEnv || record.unrestricted
+                        ? T('gw.keys.unrestricted')
+                        : scopeText(record.scopes),
                 }),
             ]),
-            el('td', { text: formatTime(record.created_at) }),
-            el('td', { text: record.expires_at ? formatTime(record.expires_at) : T('gw.keys.never') }),
-            el('td', { text: record.last_used_at ? formatTime(record.last_used_at) : '—' }),
-            el('td', {}, [pill(status.label, status.kind)]),
-            el('td', {}, [status.kind === 'revoked' ? null : revoke]),
+            el('td', { text: fromEnv ? '—' : formatTime(record.created_at) }),
+            el('td', { text: fromEnv ? '—' : (record.expires_at ? formatTime(record.expires_at) : T('gw.keys.never')) }),
+            el('td', { text: fromEnv ? '—' : (record.last_used_at ? formatTime(record.last_used_at) : '—') }),
+            el('td', {}, [
+                pill(status.label, status.kind),
+                fromEnv ? el('span', {
+                    class: 'gw-env-tag',
+                    text: T('gw.keys.envTag'),
+                }) : null,
+            ]),
+            el('td', {}, [fromEnv || status.kind === 'revoked' ? null : revoke]),
         ]);
     });
 

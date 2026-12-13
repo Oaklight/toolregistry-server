@@ -689,6 +689,7 @@ class GatewayAdapter(Adapter):
             admin_token=self._admin_token or "",
             key_store=panel_key_store,
             allow_private_hosts=self._admin_allow_private_hosts,
+            operator_tokens=self._tokens,
         )
         self._admin_proxy = GatewayAdminProxyASGI(self._admin_host)
         self._asgi = _GatewayASGI(self)

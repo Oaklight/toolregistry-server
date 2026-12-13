@@ -322,6 +322,9 @@ class GatewayAdminExtension:
             page.
         parse_source: Callable turning a JSON declaration into the type
             ``sources.add`` accepts.  Required together with ``sources``.
+        operator_tokens: Static bearer tokens from ``--tokens`` or
+            ``API_BEARER_TOKEN``.  They are listed read-only; their secret is
+            never returned.
     """
 
     name = GATEWAY_EXTENSION_NAME
@@ -345,11 +348,16 @@ class GatewayAdminExtension:
         frontends: FrontendControl | None = None,
         sources: SourceControl | None = None,
         parse_source: Callable[[Mapping[str, Any]], Any] | None = None,
+        operator_tokens: Sequence[str] = (),
     ) -> None:
         self._key_store = key_store
         self._frontends = frontends
         self._sources = sources
         self._parse_source = parse_source
+        # Static credentials from --tokens or API_BEARER_TOKEN keep full
+        # access and have no lifecycle row.  They are listed read-only so the
+        # panel does not imply they can be revoked here.
+        self._operator_tokens = tuple(token for token in operator_tokens if token)
 
     def register(self, ctx: Any) -> None:
         """Register the extension routes on *ctx*.
@@ -383,9 +391,37 @@ class GatewayAdminExtension:
 
     @_guard
     def list_keys(self, request: Any) -> dict[str, Any]:
-        """Return every key record, never a secret."""
-        store = self._require(self._key_store, "key store")
-        return {"keys": [_public_key(record) for record in store.list()]}
+        """Return stored keys plus the static tokens from configuration.
+
+        A static token is a credential, not a managed key: it has no label,
+        scope or revocation row.  Report it read-only with an index instead
+        of the secret, so the panel can show that the gateway also accepts
+        credentials configured outside the key database.
+        """
+        if self._key_store is None and not self._operator_tokens:
+            raise _Unavailable(
+                "the gateway extension has no key store; "
+                "start the server in gateway mode with this page wired"
+            )
+        records: list[dict[str, Any]] = []
+        if self._key_store is not None:
+            records.extend(_public_key(record) for record in self._key_store.list())
+        for index, _token in enumerate(self._operator_tokens, start=1):
+            records.append(
+                {
+                    "id": f"env-{index}",
+                    "source": "env",
+                    "env_index": index,
+                    "label": None,
+                    "scopes": None,
+                    "created_at": None,
+                    "expires_at": None,
+                    "last_used_at": None,
+                    "revoked_at": None,
+                    "read_only": True,
+                }
+            )
+        return {"keys": records}
 
     @_guard
     def create_key(self, request: Any) -> Any:

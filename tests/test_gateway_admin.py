@@ -302,6 +302,47 @@ class TestAssets:
         assert b".ext-container" in body
 
 
+class TestEnvironmentTokens:
+    """Static gateway tokens are shown even though they have no store row."""
+
+    def test_static_tokens_are_listed_without_a_store(self) -> None:
+        extension = GatewayAdminExtension(operator_tokens=("alpha", "beta"))
+        admin = AdminServer(ToolRegistry(), port=0, extensions=[extension])
+        info = admin.start()
+        try:
+            status, body, _ = _request(f"{info.url}/ext/gateway/keys")
+            assert status == 200
+            keys = json.loads(body)["keys"]
+            assert [key["id"] for key in keys] == ["env-1", "env-2"]
+            assert all(key["source"] == "env" for key in keys)
+            assert all(key["read_only"] is True for key in keys)
+            dumped = json.dumps(keys)
+            assert "alpha" not in dumped and "beta" not in dumped
+        finally:
+            admin.stop()
+
+    def test_static_tokens_follow_stored_keys(self) -> None:
+        store = FakeKeyStore()
+        store.create("ci", ["default"])
+        extension = GatewayAdminExtension(
+            key_store=store,
+            operator_tokens=("alpha",),
+        )
+        admin = AdminServer(ToolRegistry(), port=0, extensions=[extension])
+        info = admin.start()
+        try:
+            status, body, _ = _request(f"{info.url}/ext/gateway/keys")
+            assert status == 200
+            keys = json.loads(body)["keys"]
+            assert keys[0]["label"] == "ci"
+            assert keys[0]["source"] != "env"
+            assert keys[1]["source"] == "env"
+            assert "secret" not in keys[0]
+            assert "alpha" not in json.dumps(keys)
+        finally:
+            admin.stop()
+
+
 class TestKeys:
     def test_create_shows_the_secret_once(self, host) -> None:
         status, body, headers = _request(

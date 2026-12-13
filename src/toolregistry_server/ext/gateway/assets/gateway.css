@@ -108,6 +108,20 @@
     padding: 12px 0;
 }
 
+.ext-container[data-ext-name="gateway"] .gw-env-tag {
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 9999px;
+    background: var(--bg-sunken);
+    color: var(--text-secondary);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: .03em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    vertical-align: 1px;
+}
+
 .ext-container[data-ext-name="gateway"] .gw-mono {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 12px;
