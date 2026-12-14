@@ -84,6 +84,16 @@ class TestCreateParser:
         assert args.max_body_size == 2_097_152
 
     @pytest.mark.parametrize("value", ["0", "-1"])
+    def test_openapi_stream_max_body_size_defaults_to_off(self):
+        parser = CLI().create_parser()
+        args = parser.parse_args(["openapi"])
+        assert args.stream_max_body_size == 0
+
+    def test_openapi_stream_max_body_size_override(self):
+        parser = CLI().create_parser()
+        args = parser.parse_args(["openapi", "--stream-max-body-size", "8192"])
+        assert args.stream_max_body_size == 8192
+
     def test_openapi_max_body_size_must_be_positive(self, value):
         """A non-positive cap is a parser error, not a silent no-op (#134)."""
         parser = CLI().create_parser()
@@ -202,6 +212,7 @@ class TestMain:
             port=9000,
             tokens_path=None,
             max_body_size=1_048_576,
+            stream_max_body_size=0,
             regex_timeout=0.05,
             regex_budget=0.25,
             strict_spec_regex=False,
@@ -233,6 +244,7 @@ class TestMain:
             port=9000,
             tokens_path=None,
             max_body_size=1_048_576,
+            stream_max_body_size=0,
             regex_timeout=0.05,
             regex_budget=0.25,
             strict_spec_regex=False,
@@ -256,6 +268,14 @@ class TestMain:
         """--max-body-size reaches the adapter (#134)."""
         main(["openapi", "--config", "tools.yaml", "--max-body-size", "2048"])
         assert mock_serve.call_args.kwargs["max_body_size"] == 2048
+
+    @patch.object(
+        __import__("toolregistry_server.app", fromlist=["App"]).App, "serve_openapi"
+    )
+    def test_openapi_command_passes_stream_max_body_size(self, mock_serve):
+        """--stream-max-body-size reaches the adapter."""
+        main(["openapi", "--config", "tools.yaml", "--stream-max-body-size", "8192"])
+        assert mock_serve.call_args.kwargs["stream_max_body_size"] == 8192
 
     @patch("toolregistry_server.app.App.serve_mcp")
     def test_mcp_command_dispatch(self, mock_serve):
@@ -1161,6 +1181,7 @@ class TestGatewayCommand:
             server_url=None,
             backend="fastapi",
             max_body_size=1_048_576,
+            stream_max_body_size=0,
             regex_timeout=0.05,
             regex_budget=0.25,
             strict_spec_regex=False,

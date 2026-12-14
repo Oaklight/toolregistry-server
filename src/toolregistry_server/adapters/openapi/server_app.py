@@ -39,6 +39,7 @@ import contextlib
 import hashlib
 import html
 import json
+import tempfile
 import threading
 import time
 import traceback
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
 from ..._vendor.httpserver import (
     DEFAULT_MAX_BODY_SIZE,
     App,
+    HTTPException,
     Response,
     StreamingResponse,
 )
@@ -317,13 +319,122 @@ async def _execute_and_record(
     return result
 
 
+class _BodyTooLarge(Exception):
+    """A streamed request body crossed the configured cap."""
+
+
+class _IncompleteBody(Exception):
+    """The client stopped sending before ``Content-Length`` was satisfied."""
+
+
+async def _read_json_payload(request: Any, buffered_limit: int) -> Any:
+    """Read the JSON body of a ``stream_body=True`` route.
+
+    The vendored server leaves the body on the wire for such a route, so the
+    handler reads it here one chunk at a time.  A body up to *buffered_limit*
+    is parsed with :func:`json.loads`, exactly as ``request.json()`` did on
+    the buffered path.  A larger body is spooled to a temporary file and
+    parsed from that file, so the raw bytes are not kept in memory while the
+    decoded object is built.
+
+    Args:
+        request: The :class:`~httpserver.Request` the handler received.
+        buffered_limit: Largest body kept and parsed in memory.
+
+    Returns:
+        The decoded JSON value.
+
+    Raises:
+        _BodyTooLarge: The stream crossed the app's body cap.
+        _IncompleteBody: The client stopped before the declared length.
+        ValueError: The body is not valid JSON.
+    """
+    total = 0
+    with tempfile.SpooledTemporaryFile(max_size=buffered_limit) as spooled:
+        try:
+            async for chunk in request.body_stream():
+                total += len(chunk)
+                spooled.write(chunk)
+        except HTTPException as exc:
+            if exc.status_code == 413:
+                raise _BodyTooLarge from None
+            raise
+        except asyncio.IncompleteReadError:
+            raise _IncompleteBody from None
+
+        spooled.seek(0)
+        if total <= buffered_limit:
+            return json.loads(spooled.read())
+        # Parsing is CPU-bound; keep the loop free while it runs, matching
+        # the validation step below.
+        return await asyncio.to_thread(json.load, spooled)
+
+
+def _json_error() -> Response:
+    """Return the 422 envelope used for an undecodable request body."""
+    return _error(
+        422,
+        [
+            {
+                "loc": ["body", 1],
+                "msg": "JSON decode error",
+                "type": "json_invalid",
+            }
+        ],
+    )
+
+
+async def _read_tool_payload(
+    request: Any, stream_body: bool, buffered_limit: int
+) -> tuple[Any, Response | None]:
+    """Read the JSON call arguments, or return the response that refuses them.
+
+    Args:
+        request: The request the handler received.
+        stream_body: Whether the route registered ``stream_body=True``.
+        buffered_limit: In-memory parse threshold for a streamed body.
+
+    Returns:
+        ``(payload, None)`` on success, or ``(None, response)`` when the body
+        is too large, incomplete or not JSON.
+    """
+    if stream_body:
+        try:
+            return await _read_json_payload(request, buffered_limit), None
+        except _BodyTooLarge:
+            return None, _error(413, "Request body too large")
+        except _IncompleteBody:
+            return None, _error(400, "Bad Request")
+        except ValueError:
+            return None, _json_error()
+    try:
+        return request.json(), None
+    except ValueError:
+        return None, _json_error()
+
+
 def _make_tool_handler(
     route_table: RouteTable,
     tool_name: str,
     matcher_factory: Callable[[], PatternMatcher] | None = None,
     principal_resolver: Any | None = None,
+    *,
+    stream_body: bool = False,
+    buffered_limit: int = DEFAULT_MAX_BODY_SIZE,
 ):
-    """Build the POST handler for one tool route."""
+    """Build the POST handler for one tool route.
+
+    Args:
+        route_table: The live routing table.
+        tool_name: Tool this route calls.
+        matcher_factory: Optional bounded pattern matcher factory.
+        principal_resolver: Optional API key resolver.
+        stream_body: Read the body through ``request.body_stream()`` instead
+            of the pre-buffered ``request.body``.  The route must have been
+            registered with ``stream_body=True``.
+        buffered_limit: Size, in bytes, below which a streamed body stays in
+            memory and is parsed exactly like the buffered path.
+    """
 
     async def _handler(request) -> Any:
         current = route_table.get_route(tool_name)
@@ -336,19 +447,9 @@ def _make_tool_handler(
         if refusal is not None:
             return refusal
 
-        try:
-            payload = request.json()
-        except ValueError:
-            return _error(
-                422,
-                [
-                    {
-                        "loc": ["body", 1],
-                        "msg": "JSON decode error",
-                        "type": "json_invalid",
-                    }
-                ],
-            )
+        payload, error = await _read_tool_payload(request, stream_body, buffered_limit)
+        if error is not None:
+            return error
 
         matcher = matcher_factory() if matcher_factory is not None else None
         try:
@@ -793,6 +894,9 @@ def _add_tool_routes(
     route_table: RouteTable,
     matcher_factory: Callable[[], PatternMatcher] | None,
     principal_resolver: Any | None,
+    *,
+    stream_body: bool = False,
+    buffered_limit: int = DEFAULT_MAX_BODY_SIZE,
 ) -> None:
     """Register one POST route per tool, including tools registered later.
 
@@ -812,12 +916,14 @@ def _add_tool_routes(
             route = route_table.get_route(tool_name)
             if route is None:
                 return
-            app.route(route.path, methods=["POST"])(
+            app.route(route.path, methods=["POST"], stream_body=stream_body)(
                 _make_tool_handler(
                     route_table,
                     tool_name,
                     matcher_factory,
                     principal_resolver,
+                    stream_body=stream_body,
+                    buffered_limit=buffered_limit,
                 )
             )
             registered.add(tool_name)
@@ -852,6 +958,7 @@ def create_httpserver_app(
     tokens: Sequence[str] | None = None,
     enable_etag: bool = True,
     max_body_size: int = DEFAULT_MAX_BODY_SIZE,
+    stream_max_body_size: int = 0,
     max_sse_subscribers: int = DEFAULT_MAX_SSE_SUBSCRIBERS,
     regex_timeout: float = DEFAULT_REGEX_TIMEOUT,
     regex_budget: float = DEFAULT_REGEX_BUDGET,
@@ -869,7 +976,18 @@ def create_httpserver_app(
             sequence disables authentication.
         enable_etag: Add a content ETag to successful responses.
         max_body_size: Largest request body accepted, in bytes. A body above
-            this returns ``413`` with a JSON body. Defaults to 1 MiB.
+            this returns ``413`` with a JSON body. Defaults to 1 MiB.  When
+            streaming is disabled this is the transport cap; when it is
+            enabled it is the threshold below which a tool-call body stays
+            in memory.
+        stream_max_body_size: Opt in to reading large tool-call bodies as a
+            stream instead of buffering them.  ``0`` (the default) keeps the
+            previous buffered behaviour and the *max_body_size* refusal.
+            A positive value must exceed *max_body_size*; tool routes then
+            read ``request.body_stream()`` and accept up to this many bytes,
+            spooling a body over *max_body_size* to a temporary file.  The
+            vendored server applies this larger cap at the transport layer
+            for every route; only the tool routes read a request body.
         max_sse_subscribers: Largest number of concurrent ``/events``
             streams. Further connections get ``503``. ``0`` disables the
             endpoint. Defaults to 64.
@@ -894,12 +1012,22 @@ def create_httpserver_app(
         a route the change listener appends.
 
     Raises:
-        ValueError: If *max_body_size* is not positive, or either regex
-            bound is negative or not finite, or *max_sse_subscribers* is
-            negative.
+        ValueError: If *max_body_size* is not positive, *stream_max_body_size*
+            is negative or not larger than *max_body_size* when set, or
+            either regex bound is negative or not finite, or
+            *max_sse_subscribers* is negative.
     """
     if max_body_size <= 0:
         raise ValueError(f"max_body_size must be positive, got {max_body_size}")
+    if stream_max_body_size < 0:
+        raise ValueError(
+            f"stream_max_body_size must not be negative, got {stream_max_body_size}"
+        )
+    if 0 < stream_max_body_size <= max_body_size:
+        raise ValueError(
+            "stream_max_body_size must be larger than max_body_size "
+            f"({stream_max_body_size} <= {max_body_size})"
+        )
     if max_sse_subscribers < 0:
         raise ValueError(
             f"max_sse_subscribers must not be negative, got {max_sse_subscribers}"
@@ -908,9 +1036,19 @@ def create_httpserver_app(
     matcher_factory = build_matcher_factory(regex_timeout, regex_budget)
     log_status(logger, regex_timeout, regex_budget, matcher_factory is not None)
 
-    app = _DetailEnvelopeApp(max_body_size=max_body_size)
+    streaming = stream_max_body_size > max_body_size
+    app = _DetailEnvelopeApp(
+        max_body_size=stream_max_body_size if streaming else max_body_size
+    )
 
-    _add_tool_routes(app, route_table, matcher_factory, principal_resolver)
+    _add_tool_routes(
+        app,
+        route_table,
+        matcher_factory,
+        principal_resolver,
+        stream_body=streaming,
+        buffered_limit=max_body_size,
+    )
 
     _add_tools_route(app, route_table, principal_resolver)
     _add_openapi_route(

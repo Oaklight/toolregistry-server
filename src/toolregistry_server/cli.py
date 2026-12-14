@@ -637,6 +637,7 @@ class CLI:
                 "max_body_size": getattr(
                     parsed, "max_body_size", DEFAULT_MAX_BODY_SIZE
                 ),
+                "stream_max_body_size": getattr(parsed, "stream_max_body_size", 0),
                 "regex_timeout": getattr(
                     parsed, "regex_timeout", DEFAULT_REGEX_TIMEOUT
                 ),
@@ -735,6 +736,7 @@ class CLI:
             "server_url": getattr(parsed, "server_url", None),
             "backend": getattr(parsed, "backend", "fastapi"),
             "max_body_size": getattr(parsed, "max_body_size", DEFAULT_MAX_BODY_SIZE),
+            "stream_max_body_size": getattr(parsed, "stream_max_body_size", 0),
             "regex_timeout": getattr(parsed, "regex_timeout", DEFAULT_REGEX_TIMEOUT),
             "regex_budget": getattr(parsed, "regex_budget", DEFAULT_REGEX_BUDGET),
             "strict_spec_regex": getattr(parsed, "strict_spec_regex", False),

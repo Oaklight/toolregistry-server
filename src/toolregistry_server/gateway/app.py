@@ -149,6 +149,27 @@ def _positive_int(text: str) -> int:
     return value
 
 
+def _non_negative_int(text: str) -> int:
+    """Parse an integer that may be zero.
+
+    Args:
+        text: Command-line value.
+
+    Returns:
+        The parsed integer.
+
+    Raises:
+        argparse.ArgumentTypeError: If the value is not an integer >= 0.
+    """
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid int value: {text!r}") from exc
+    if value < 0:
+        raise argparse.ArgumentTypeError("must not be negative")
+    return value
+
+
 def _non_negative_float(text: str) -> float:
     """Parse a finite, non-negative number of seconds.
 
@@ -692,7 +713,13 @@ class GatewayAdapter(Adapter):
         socket_path: Unix domain socket to bind instead of a TCP address.
             POSIX only; takes precedence over ``host`` and ``port``.
         max_body_size: Largest request body accepted by the OpenAPI
-            frontend.
+            frontend.  On the FastAPI backend this remains the cap on
+            non-POST routes; on the httpserver backend it becomes the
+            in-memory parse threshold when streaming is enabled.
+        stream_max_body_size: Opt in to streaming large tool-call bodies.
+            ``0`` (the default) keeps the buffered path.  A positive value
+            must exceed *max_body_size*; tool routes then accept up to this
+            many bytes without buffering the whole body.
         max_sse_subscribers: Largest number of concurrent OpenAPI
             ``/events`` streams.
         regex_timeout: Per-match ceiling for spec-supplied regexes.
@@ -738,6 +765,7 @@ class GatewayAdapter(Adapter):
         port: int = 8000,
         socket_path: str | None = None,
         max_body_size: int = DEFAULT_MAX_BODY_SIZE,
+        stream_max_body_size: int = 0,
         max_sse_subscribers: int = DEFAULT_MAX_SSE_SUBSCRIBERS,
         regex_timeout: float = DEFAULT_REGEX_TIMEOUT,
         regex_budget: float = DEFAULT_REGEX_BUDGET,
@@ -809,6 +837,7 @@ class GatewayAdapter(Adapter):
         self._port = port
         self._socket_path = socket_path
         self._max_body_size = max_body_size
+        self._stream_max_body_size = stream_max_body_size
         self._max_sse_subscribers = max_sse_subscribers
         self._regex_timeout = regex_timeout
         self._regex_budget = regex_budget
@@ -933,6 +962,7 @@ class GatewayAdapter(Adapter):
                 description=identity.description,
                 tokens=self._tokens or None,
                 max_body_size=self._max_body_size,
+                stream_max_body_size=self._stream_max_body_size,
                 max_sse_subscribers=self._max_sse_subscribers,
                 regex_timeout=self._regex_timeout,
                 regex_budget=self._regex_budget,
@@ -962,6 +992,7 @@ class GatewayAdapter(Adapter):
             description=identity.description,
             max_sse_subscribers=self._max_sse_subscribers,
             max_body_size=self._max_body_size,
+            stream_max_body_size=self._stream_max_body_size,
             regex_timeout=self._regex_timeout,
             regex_budget=self._regex_budget,
             principal_resolver=resolver,
@@ -1578,6 +1609,18 @@ class GatewayAdapter(Adapter):
             ),
         )
         parser.add_argument(
+            "--stream-max-body-size",
+            type=_non_negative_int,
+            default=0,
+            metavar="BYTES",
+            help=(
+                "Stream large tool-call bodies on the OpenAPI frontend; tool "
+                "routes then accept up to BYTES without buffering the whole "
+                "body. Must exceed --max-body-size. "
+                "0 disables streaming (default)"
+            ),
+        )
+        parser.add_argument(
             "--regex-timeout",
             type=_non_negative_float,
             default=DEFAULT_REGEX_TIMEOUT,
@@ -1740,6 +1783,7 @@ class GatewayAdapter(Adapter):
             host=kwargs.get("host", "0.0.0.0"),
             port=kwargs.get("port", 8000),
             max_body_size=kwargs.get("max_body_size", DEFAULT_MAX_BODY_SIZE),
+            stream_max_body_size=kwargs.get("stream_max_body_size", 0),
             max_sse_subscribers=kwargs.get(
                 "max_sse_subscribers", DEFAULT_MAX_SSE_SUBSCRIBERS
             ),

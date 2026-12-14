@@ -7,6 +7,7 @@ tests stay FastAPI-only because they exercise ``TestClient``/ASGI wiring.
 """
 
 import asyncio
+import json
 import threading
 from io import StringIO
 
@@ -377,6 +378,78 @@ class TestFastAPIBodyLimit:
     def test_non_positive_cap_is_rejected(self, route_table: RouteTable):
         with pytest.raises(ValueError, match="max_body_size"):
             create_openapi_app(route_table, max_body_size=0)
+
+
+class TestFastAPIStreamedBodyLimit:
+    """Streaming lets a POST body exceed the buffered cap."""
+
+    @staticmethod
+    def _client(table: RouteTable, *, buffered: int, streamed: int):
+        from fastapi.testclient import TestClient
+
+        return TestClient(
+            create_openapi_app(
+                table, max_body_size=buffered, stream_max_body_size=streamed
+            )
+        )
+
+    def test_default_keeps_the_buffered_path(self, route_table: RouteTable):
+        app = create_openapi_app(route_table)
+        entries = [
+            entry
+            for entry in app.user_middleware
+            if entry.cls is BodySizeLimitMiddleware
+        ]
+        assert entries[0].kwargs["stream_max_body_size"] == 0
+
+    def test_body_over_the_buffered_limit_is_accepted(self, route_table: RouteTable):
+        client = self._client(route_table, buffered=1024, streamed=8192)
+        response = client.post(
+            "/tools/default/add",
+            content=b'{"a": 2, "b": 3}' + b" " * 2000,
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 200
+        assert response.json() == 5
+
+    def test_async_tool_also_streams(self, route_table: RouteTable):
+        client = self._client(route_table, buffered=1024, streamed=8192)
+        payload = json.dumps({"name": "x" * 2000}).encode()
+        response = client.post(
+            "/tools/default/async_greet",
+            content=payload,
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 200
+        assert response.json() == "Hello async, " + "x" * 2000 + "!"
+
+    def test_body_over_the_streamed_cap_is_a_413(self, route_table: RouteTable):
+        client = self._client(route_table, buffered=1024, streamed=4096)
+        response = client.post(
+            "/tools/default/add",
+            content=b'{"a": 2, "b": 3}' + b" " * 8000,
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 413
+        assert response.json() == {"detail": "Request body too large"}
+
+    def test_malformed_json_is_still_a_422(self, route_table: RouteTable):
+        client = self._client(route_table, buffered=1024, streamed=8192)
+        response = client.post(
+            "/tools/default/add",
+            content=b'{"a": 2' + b" " * 2000,
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["type"] == "json_invalid"
+
+    def test_stream_cap_must_exceed_the_buffered_cap(self, route_table: RouteTable):
+        with pytest.raises(ValueError, match="stream_max_body_size"):
+            create_openapi_app(
+                route_table, max_body_size=1024, stream_max_body_size=1024
+            )
+        with pytest.raises(ValueError, match="stream_max_body_size"):
+            create_openapi_app(route_table, stream_max_body_size=-1)
 
 
 class TestBodySizeLimitMiddleware:
