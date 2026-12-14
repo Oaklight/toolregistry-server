@@ -408,6 +408,75 @@ class TestAssets:
         assert b".ext-container" in body
 
 
+class TestEnvironmentTokens:
+    """Static gateway tokens are shown even though they have no store row."""
+
+    def test_static_tokens_are_listed_without_a_store(self) -> None:
+        extension = GatewayAdminExtension(
+            operator_tokens=("alpha-secret", "beta-secret"),
+        )
+        admin = AdminServer(ToolRegistry(), port=0, extensions=[extension])
+        info = admin.start()
+        try:
+            status, body, _ = _request(f"{info.url}/ext/gateway/keys")
+            assert status == 200
+            keys = json.loads(body)["keys"]
+            assert [key["id"] for key in keys] == ["env-1", "env-2"]
+            assert [key["env_index"] for key in keys] == [1, 2]
+            assert all(key["source"] == "env" for key in keys)
+            assert all(key["read_only"] is True for key in keys)
+            for key in keys:
+                assert key["label"] is None
+                assert key["scopes"] is None
+                assert key["created_at"] is None
+                assert key["expires_at"] is None
+                assert key["last_used_at"] is None
+                assert key["revoked_at"] is None
+        finally:
+            admin.stop()
+
+    def test_static_tokens_follow_stored_keys(self) -> None:
+        store = FakeKeyStore()
+        store.create("ci", ["default"])
+        extension = GatewayAdminExtension(
+            key_store=store,
+            operator_tokens=("alpha-secret",),
+        )
+        admin = AdminServer(ToolRegistry(), port=0, extensions=[extension])
+        info = admin.start()
+        try:
+            status, body, _ = _request(f"{info.url}/ext/gateway/keys")
+            assert status == 200
+            keys = json.loads(body)["keys"]
+            assert [key["id"] for key in keys] == ["key_1", "env-1"]
+            assert keys[0]["label"] == "ci"
+            assert keys[0]["source"] != "env"
+            assert keys[1]["source"] == "env"
+            assert keys[1]["read_only"] is True
+        finally:
+            admin.stop()
+
+    def test_static_tokens_never_expose_the_secret(self) -> None:
+        tokens = ("alpha-static-secret", "beta-static-secret")
+        for store in (None, FakeKeyStore()):
+            extension = GatewayAdminExtension(
+                key_store=store,
+                operator_tokens=tokens,
+            )
+            admin = AdminServer(ToolRegistry(), port=0, extensions=[extension])
+            info = admin.start()
+            try:
+                status, body, _ = _request(f"{info.url}/ext/gateway/keys")
+                assert status == 200
+                text = body.decode()
+                for token in tokens:
+                    assert token not in text
+                for key in json.loads(body)["keys"]:
+                    assert "secret" not in key
+            finally:
+                admin.stop()
+
+
 class TestKeys:
     def test_create_shows_the_secret_once(self, host) -> None:
         status, body, headers = _request(

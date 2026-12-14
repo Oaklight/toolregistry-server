@@ -445,6 +445,9 @@ class GatewayAdminExtension:
             ``sources.add`` accepts.  Required together with ``sources``.
         clients: Per-client call budget (#145), or ``None`` to answer 503
             for the Clients page.
+        operator_tokens: Static bearer tokens from ``--tokens`` or
+            ``API_BEARER_TOKEN``.  They are listed read-only on the Keys page,
+            and their secret is never returned.
     """
 
     name = GATEWAY_EXTENSION_NAME
@@ -471,6 +474,7 @@ class GatewayAdminExtension:
         clients: ClientControl | None = None,
         route_table: Any | None = None,
         allow_private_hosts: bool = False,
+        operator_tokens: Sequence[str] = (),
     ) -> None:
         # ``allow_private_hosts`` is the admin host's own fetch permission.
         # A source test follows registration, which reads the declaration's
@@ -482,6 +486,10 @@ class GatewayAdminExtension:
         self._clients = clients
         self._route_table = route_table
         self._allow_private_hosts = allow_private_hosts
+        # Static credentials from --tokens or API_BEARER_TOKEN keep full
+        # access and have no lifecycle row.  They are listed read-only so the
+        # panel does not imply they can be revoked here.
+        self._operator_tokens = tuple(token for token in operator_tokens if token)
         self._registry: Any | None = None
 
     def register(self, ctx: Any) -> None:
@@ -561,23 +569,49 @@ class GatewayAdminExtension:
 
     @_guard
     def list_keys(self, request: Any) -> dict[str, Any]:
-        """Return every key record with its usage, never a secret.
+        """Return stored keys plus the static tokens from configuration.
+
+        Stored keys carry their usage counters.  A static token is a
+        credential, not a managed key: it has no label, scope or revocation
+        row.  Report it read-only with an index instead of the secret, so the
+        panel can show that the gateway also accepts credentials configured
+        outside the key database.
 
         Usage is read once for the whole page from the key store's persisted
         counters, so the Keys page does not scan the execution log on every
         poll.  A key with no recorded call gets zeros.
         """
-        store = self._require(self._key_store, "key store")
-        usage = _keys_usage(store)
+        if self._key_store is None and not self._operator_tokens:
+            raise _Unavailable(
+                "the gateway extension has no key store; "
+                "start the server in gateway mode with this page wired"
+            )
         keys: list[dict[str, Any]] = []
-        for record in store.list():
-            public = _public_key(record)
-            key_id = str(public.get("id", ""))
-            entry = usage.get(key_id)
-            public["usage"] = _usage_dict(entry)
-            if entry is None:
-                public["usage"]["key_id"] = key_id
-            keys.append(public)
+        if self._key_store is not None:
+            usage = _keys_usage(self._key_store)
+            for record in self._key_store.list():
+                public = _public_key(record)
+                key_id = str(public.get("id", ""))
+                entry = usage.get(key_id)
+                public["usage"] = _usage_dict(entry)
+                if entry is None:
+                    public["usage"]["key_id"] = key_id
+                keys.append(public)
+        for index, _token in enumerate(self._operator_tokens, start=1):
+            keys.append(
+                {
+                    "id": f"env-{index}",
+                    "source": "env",
+                    "env_index": index,
+                    "label": None,
+                    "scopes": None,
+                    "created_at": None,
+                    "expires_at": None,
+                    "last_used_at": None,
+                    "revoked_at": None,
+                    "read_only": True,
+                }
+            )
         return {"keys": keys}
 
     @_guard
