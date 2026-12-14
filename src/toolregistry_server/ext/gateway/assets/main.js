@@ -2046,21 +2046,23 @@ export async function register({ container, api, i18n }) {
     await refreshCurrent();
     document.addEventListener('keydown', onKeyDown);
 
-    // The extension contract has no language-change callback yet, so follow
-    // the shell's own switcher and re-render when it changes.
+    // Follow the shell's language control.  Newer shells dispatch
+    // ``toolregistry:lang`` (the switcher is a toggle button); an older shell
+    // still exposes the ``#langSwitcher`` select.
+    onLanguageChange = (event) => {
+        const next = event && event.detail && event.detail.lang;
+        state.lang = next === 'zh' ? 'zh' : next === 'en' ? 'en' : state.lang;
+        render();
+        refreshCurrent();
+    };
+    document.addEventListener('toolregistry:lang', onLanguageChange);
     const switcher = document.getElementById('langSwitcher');
-    if (switcher) {
-        onLanguageChange = () => {
-            state.lang = switcher.value === 'zh' ? 'zh' : 'en';
-            render();
-            refreshCurrent();
-        };
-        switcher.addEventListener('change', onLanguageChange);
-    }
+    if (switcher) switcher.addEventListener('change', onLanguageChange);
 }
 
 export function unmount() {
     document.removeEventListener('keydown', onKeyDown);
+    if (onLanguageChange) document.removeEventListener('toolregistry:lang', onLanguageChange);
     const switcher = document.getElementById('langSwitcher');
     if (switcher && onLanguageChange) {
         switcher.removeEventListener('change', onLanguageChange);
