@@ -99,12 +99,22 @@ def tool_execution_error_message(tool_name: str) -> str:
     return f"Tool '{tool_name}' execution failed"
 
 
+class ToolArgumentError(Exception):
+    """The caller's arguments do not match the tool's input schema.
+
+    Its message names only the failing fields and the schema validator's
+    reasons, so unlike an exception raised by the tool body it is safe to
+    return to the client, which needs it to correct the call.
+    """
+
+
 def _tool_error_result(tool_name: str, error: Exception) -> Any:
     """Return the client-visible result for a failed tool call.
 
     An adapter execution failure (``INTERNAL_ERROR``) and any unexpected
     exception get a stable message; the exception text stays in the log.
-    Other protocol-level errors keep their own message.
+    Other protocol-level errors and argument validation errors keep their
+    own message.
 
     Args:
         tool_name: Name of the tool that failed.
@@ -115,7 +125,7 @@ def _tool_error_result(tool_name: str, error: Exception) -> Any:
     """
     from mcp.types import INTERNAL_ERROR, CallToolResult, TextContent
 
-    if (
+    if isinstance(error, ToolArgumentError) or (
         isinstance(error, McpErrorClass)
         and _get_mcp_error_code(error) != INTERNAL_ERROR
     ):
