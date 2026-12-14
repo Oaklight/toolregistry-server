@@ -1,5 +1,5 @@
 {
-  "generated_by": "zerodep 2026.11.7.1",
+  "generated_by": "zerodep 2026.12.13",
   "lock_version": 1,
   "modules": {
     "dotenv": {
@@ -12,11 +12,11 @@
     },
     "httpserver": {
       "files": {
-        "httpserver.py": "8f2d76e03801a7638e09116f44bddc492391baa7837a926240c3bd30f7a83130"
+        "httpserver.py": "9564fe44ccdc78071acb90517ae401836e60c13a56c52b2c39335c7183c61bb2"
       },
       "requested": true,
-      "upstream_hash": "309a3fd37d99bc934ac6d589bf7ec0c7a6171b0bdc13da51fa2420ce78fcf472",
-      "version": "0.7.2"
+      "upstream_hash": "451322d0d99049354bfa958d2cbbbb568624af8698ef8bbc461fe2589e90c4db",
+      "version": "0.9.1"
     },
     "jsonschema": {
       "files": {
@@ -28,11 +28,11 @@
     },
     "jwt": {
       "files": {
-        "jwt.py": "068021668806f581c2ffd1d3f0d7e07b1e814fb415ab699f376688db41cc0d7a"
+        "jwt.py": "ac374d9db523b1b922117df1a0b3899adee7a90f33218ce61a35b9421a534e19"
       },
       "requested": true,
-      "upstream_hash": "083c050aadc48c481b10bfa66c1b75ffc3d37e03c4ada7366a23f833c929b18f",
-      "version": "0.2.0"
+      "upstream_hash": "deb2c9124cdd44fc931e6c85950fb1cd2beb02f6ec92a71d2310ba0c3503b8ad",
+      "version": "0.2.2"
     },
     "structlog": {
       "files": {
@@ -44,7 +44,7 @@
     }
   },
   "source": {
-    "ref": "d2294c490ba78b2cb18af55e732d6d9adef86ba6",
+    "ref": "4e731c6b0481b6a36e74ea8baeb0343d38a2b836",
     "repo": "Oaklight/zerodep"
   }
 }
