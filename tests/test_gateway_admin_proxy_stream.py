@@ -244,6 +244,7 @@ class TestOneShotBody:
     async def test_a_panel_that_closes_before_responding_is_a_clear_502(self):
         async def panel(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
             await reader.readuntil(b"\r\n\r\n")
+            assert await reader.readexactly(4) == b"body"
             writer.close()
             await writer.wait_closed()
 
