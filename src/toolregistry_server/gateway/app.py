@@ -859,6 +859,7 @@ class GatewayAdapter(Adapter):
             allow_private_hosts=self._admin_allow_private_hosts,
             client_limiter=self._client_limiter,
             route_table=self._route_table,
+            operator_tokens=self._tokens,
         )
         self._admin_proxy = GatewayAdminProxyASGI(self._admin_host)
         self._asgi = _GatewayASGI(self)

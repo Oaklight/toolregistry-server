@@ -567,6 +567,8 @@ class GatewayAdminHost:
             reads served schemas and execution hints from it, and the call
             tester runs the same route a client would.  ``None`` falls back
             to the registry's own view.
+        operator_tokens: Static gateway bearer tokens to show read-only on
+            the Keys page.
     """
 
     def __init__(
@@ -580,6 +582,7 @@ class GatewayAdminHost:
         allow_private_hosts: bool = False,
         client_limiter: Any = None,
         route_table: Any = None,
+        operator_tokens: Sequence[str] = (),
     ) -> None:
         self._registry = registry
         self._frontends = frontends
@@ -589,6 +592,7 @@ class GatewayAdminHost:
         self._allow_private_hosts = allow_private_hosts
         self._client_limiter = client_limiter
         self._route_table = route_table
+        self._operator_tokens = tuple(token for token in operator_tokens if token)
         self._server: Any = None
         self._port: int | None = None
         self._lock = threading.RLock()
@@ -621,6 +625,7 @@ class GatewayAdminHost:
             clients=self._client_limiter,
             route_table=self._route_table,
             allow_private_hosts=self._allow_private_hosts,
+            operator_tokens=self._operator_tokens,
         )
         hook = (
             SourceManagerHook(self._source_manager)
