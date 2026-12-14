@@ -7,6 +7,32 @@ on:
     branches: [master]
 
 jobs:
+  # Path-filter grouping: a pull request that touches none of these paths
+  # (documentation, for example) skips the heavy suites.  `.github/workflows/**`
+  # is part of `code`, so editing a workflow still runs them and the edit is
+  # validated.  The `lint` job below stays unconditional.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            code:
+              - 'src/**'
+              - 'tests/**'
+              - 'pyproject.toml'
+              - 'Makefile'
+              - '.pre-commit-config.yaml'
+              - '.github/workflows/**'
+              - 'scripts/**'
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -26,6 +52,8 @@ jobs:
         uses: pre-commit/action@v3.0.1
 
   test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -52,6 +80,8 @@ jobs:
   # snake_case on v2. The normal matrix resolves the latest SDK, so whichever
   # branch is not current would ship untested. Pin one leg to v1.
   test-mcp-v1:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -83,6 +113,8 @@ jobs:
   # break this server, so it must be fixed or coordinated before that core
   # release lands.
   test-core-master:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -131,6 +163,8 @@ jobs:
   # job installs it and re-runs the OpenAPI suites, because installing it
   # changes what validation enforces (and how `additionalProperties` behaves).
   test-regex:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -157,8 +191,9 @@ jobs:
             tests/test_openapi_server_app.py -q
 
   build:
+    needs: [changes, lint, test]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    needs: [lint, test]
     steps:
       - uses: actions/checkout@v6
 
