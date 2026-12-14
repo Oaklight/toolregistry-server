@@ -450,7 +450,8 @@ class TestEnvironmentTokens:
             keys = json.loads(body)["keys"]
             assert [key["id"] for key in keys] == ["key_1", "env-1"]
             assert keys[0]["label"] == "ci"
-            assert keys[0]["source"] != "env"
+            assert keys[0].get("source") != "env"
+            assert "read_only" not in keys[0]
             assert keys[1]["source"] == "env"
             assert keys[1]["read_only"] is True
         finally:
