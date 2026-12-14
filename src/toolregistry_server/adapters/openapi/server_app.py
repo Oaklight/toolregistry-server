@@ -44,12 +44,15 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
 from ..._vendor.httpserver import (
+    _REJECT_DRAIN_FACTOR,
+    _REJECT_DRAIN_TIMEOUT,
     DEFAULT_MAX_BODY_SIZE,
     App,
     HTTPException,
@@ -90,6 +93,13 @@ if TYPE_CHECKING:
     from ...route_table import RouteTable
 
 logger = get_logger()
+
+#: Set while a streamed tool body is rejected for exceeding the transport cap.
+#: ``ContextVar`` keeps the flag local to the connection task, since one
+#: :class:`App` serves many connections concurrently.
+_STREAM_BODY_REJECTED: ContextVar[bool] = ContextVar(
+    "toolregistry_stream_body_rejected", default=False
+)
 
 #: Swagger UI release served to ``/docs``.  Pinned, not a floating major
 #: range: the CDN copy must be the exact asset whose integrity hash is below.
@@ -357,6 +367,13 @@ async def _read_json_payload(request: Any, buffered_limit: int) -> Any:
                 spooled.write(chunk)
         except HTTPException as exc:
             if exc.status_code == 413:
+                # The transport raised from inside the body generator, which
+                # terminates it: the vendored server can no longer resume the
+                # stream to drain the unread tail.  Record the rejection so
+                # ``_DetailEnvelopeApp`` drains the socket after the 413 is
+                # written; otherwise closing sends RST and newer http.client
+                # versions surface that instead of the response.
+                _STREAM_BODY_REJECTED.set(True)
                 raise _BodyTooLarge from None
             raise
         except asyncio.IncompleteReadError:
@@ -861,6 +878,47 @@ def _add_framework_errors(app: App) -> None:
         return _error(405, "Method Not Allowed")
 
 
+async def _drain_rejected_stream(reader: Any, max_body_size: int) -> None:
+    """Discard a rejected streamed body after its ``413`` has been written.
+
+    The vendored server's ``_drain_unconsumed_body_stream`` resumes the
+    request's body generator, but an over-cap chunked body makes that
+    generator raise the transport ``413`` and terminate, so there is nothing
+    left to resume.  The unread tail then stays in the socket and closing
+    sends RST, which newer ``http.client`` versions surface as
+    ``ConnectionResetError`` instead of the response.
+
+    This reads the rest of the body until EOF or the vendored server's
+    bounded drain budget is spent.  The ``413`` already says
+    ``Connection: close``, so a conforming client closes after reading it and
+    the read reaches EOF; ``_REJECT_DRAIN_TIMEOUT`` bounds a client that keeps
+    the connection open.  The bytes are discarded, never buffered.
+
+    Args:
+        reader: Client stream, positioned after the chunk whose size line
+            crossed the cap.
+        max_body_size: The transport body cap; the budget scales from it.
+    """
+    budget = _REJECT_DRAIN_FACTOR * max_body_size
+    if budget <= 0:
+        return
+
+    discarded = 0
+
+    async def _discard() -> None:
+        nonlocal discarded
+        while discarded < budget:
+            chunk = await reader.read(min(65536, budget - discarded))
+            if not chunk:
+                return
+            discarded += len(chunk)
+
+    with contextlib.suppress(
+        asyncio.TimeoutError, asyncio.IncompleteReadError, OSError, ValueError
+    ):
+        await asyncio.wait_for(_discard(), timeout=_REJECT_DRAIN_TIMEOUT)
+
+
 class _DetailEnvelopeApp(App):
     """An :class:`App` that renders read-phase ``413`` bodies as ``detail``.
 
@@ -887,6 +945,62 @@ class _DetailEnvelopeApp(App):
             ).encode("utf-8")
             response.headers["Content-Type"] = "application/json"
         await super()._send_error_and_close(writer, response, reader, exc, state)
+
+    async def _serve_one(
+        self,
+        method,
+        path,
+        qs,
+        headers,
+        body,
+        client_addr,
+        writer,
+        keep_alive,
+        reader=None,
+        *,
+        body_source=None,
+    ) -> bool:
+        """Serve one request, draining a rejected streamed body afterwards.
+
+        A streamed route that crosses the transport cap has already lost its
+        resumable body source (see :func:`_drain_rejected_stream`), so the
+        socket is drained here, after the ``413`` is on the wire and before
+        the connection closes.  The flag is a ``ContextVar`` because this one
+        :class:`App` serves every connection task concurrently.
+        """
+        if body_source is None:
+            return await super()._serve_one(
+                method,
+                path,
+                qs,
+                headers,
+                body,
+                client_addr,
+                writer,
+                keep_alive,
+                reader,
+                body_source=body_source,
+            )
+        token = _STREAM_BODY_REJECTED.set(False)
+        try:
+            keep = await super()._serve_one(
+                method,
+                path,
+                qs,
+                headers,
+                body,
+                client_addr,
+                writer,
+                keep_alive,
+                reader,
+                body_source=body_source,
+            )
+        finally:
+            rejected = _STREAM_BODY_REJECTED.get()
+            _STREAM_BODY_REJECTED.reset(token)
+        if rejected and reader is not None:
+            await _drain_rejected_stream(reader, self.max_body_size)
+        return keep
 
 
 def _add_tool_routes(
