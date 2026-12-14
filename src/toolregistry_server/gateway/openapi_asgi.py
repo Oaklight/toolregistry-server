@@ -18,6 +18,8 @@ The assembly is not part of the public API.  Use
 
 import asyncio
 import hashlib
+import json
+import tempfile
 import time
 import traceback
 from collections.abc import Callable, Sequence
@@ -126,12 +128,35 @@ class BodySizeLimitMiddleware:
     """
 
     def __init__(
-        self, app: "ASGIApp", max_body_size: int = DEFAULT_MAX_BODY_SIZE
+        self,
+        app: "ASGIApp",
+        max_body_size: int = DEFAULT_MAX_BODY_SIZE,
+        stream_max_body_size: int = 0,
     ) -> None:
         if max_body_size <= 0:
             raise ValueError(f"max_body_size must be positive, got {max_body_size}")
+        if stream_max_body_size < 0:
+            raise ValueError(
+                f"stream_max_body_size must not be negative, got {stream_max_body_size}"
+            )
+        if 0 < stream_max_body_size <= max_body_size:
+            raise ValueError(
+                "stream_max_body_size must be larger than max_body_size "
+                f"({stream_max_body_size} <= {max_body_size})"
+            )
         self.app = app
         self.max_body_size = max_body_size
+        self.stream_max_body_size = stream_max_body_size
+
+    def _limit_for(self, scope: "Scope") -> int:
+        """Return the body cap for this request.
+
+        Streaming is limited to ``POST``: the generated tool routes are the
+        only POST endpoints, so every other route keeps the smaller cap.
+        """
+        if self.stream_max_body_size and scope.get("method") == "POST":
+            return self.stream_max_body_size
+        return self.max_body_size
 
     async def __call__(self, scope: "Scope", receive: "Receive", send: "Send") -> None:
         """Apply the limit to HTTP requests and pass everything else through."""
@@ -139,15 +164,20 @@ class BodySizeLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
+        limit = self._limit_for(scope)
         content_length = _content_length(scope)
-        if content_length is not None and content_length > self.max_body_size:
+        if content_length is not None and content_length > limit:
             await _send_too_large(send)
             return
 
-        await self._call_guarded(scope, receive, send)
+        await self._call_guarded(scope, receive, send, limit)
 
     async def _call_guarded(
-        self, scope: "Scope", receive: "Receive", send: "Send"
+        self,
+        scope: "Scope",
+        receive: "Receive",
+        send: "Send",
+        limit: int,
     ) -> None:
         """Run the app while counting the body it receives."""
         received = 0
@@ -161,7 +191,7 @@ class BodySizeLimitMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if received > self.max_body_size:
+                if received > limit:
                     rejected = True
                     # A response that already started cannot be replaced; the
                     # client keeps it, and later sends are dropped below.
@@ -188,22 +218,41 @@ class BodySizeLimitMiddleware:
 
 
 def add_body_size_middleware(
-    app: "FastAPI", max_body_size: int = DEFAULT_MAX_BODY_SIZE
+    app: "FastAPI",
+    max_body_size: int = DEFAULT_MAX_BODY_SIZE,
+    stream_max_body_size: int = 0,
 ) -> None:
     """Add request-body limiting to a FastAPI application.
 
     Args:
         app: The FastAPI application instance.
         max_body_size: Largest request body accepted, in bytes.
+        stream_max_body_size: Cap for streamed POST bodies.  ``0`` keeps the
+            buffered path and *max_body_size* for every route.
 
     Raises:
-        ValueError: If *max_body_size* is not positive.
+        ValueError: If *max_body_size* is not positive, or
+            *stream_max_body_size* is negative or not larger than
+            *max_body_size* when set.
     """
     # Starlette instantiates middleware lazily, so validate now: a bad cap
     # must fail the factory call, not the first request.
     if max_body_size <= 0:
         raise ValueError(f"max_body_size must be positive, got {max_body_size}")
-    app.add_middleware(BodySizeLimitMiddleware, max_body_size=max_body_size)
+    if stream_max_body_size < 0:
+        raise ValueError(
+            f"stream_max_body_size must not be negative, got {stream_max_body_size}"
+        )
+    if 0 < stream_max_body_size <= max_body_size:
+        raise ValueError(
+            "stream_max_body_size must be larger than max_body_size "
+            f"({stream_max_body_size} <= {max_body_size})"
+        )
+    app.add_middleware(
+        BodySizeLimitMiddleware,
+        max_body_size=max_body_size,
+        stream_max_body_size=stream_max_body_size,
+    )
 
 
 __all__ = [
@@ -615,6 +664,49 @@ def _record(
     )
 
 
+async def _read_json_request(request: Any, buffered_limit: int) -> Any:
+    """Read a JSON body from a streaming endpoint.
+
+    Args:
+        request: The FastAPI/Starlette request.
+        buffered_limit: Largest body kept and parsed in memory.  A larger
+            body is spooled to a temporary file and parsed from that file, so
+            the raw bytes are not retained while the decoded object is built.
+
+    Returns:
+        The decoded JSON value.
+
+    Raises:
+        ValueError: The body is not valid JSON.
+    """
+    total = 0
+    with tempfile.SpooledTemporaryFile(max_size=buffered_limit) as spooled:
+        async for chunk in request.stream():
+            total += len(chunk)
+            spooled.write(chunk)
+        spooled.seek(0)
+        if total <= buffered_limit:
+            return json.loads(spooled.read())
+        # Parsing is CPU-bound; keep the loop free while it runs.
+        return await asyncio.to_thread(json.load, spooled)
+
+
+def _json_invalid() -> Any:
+    """Return the 422 error used for an undecodable request body."""
+    from fastapi import HTTPException
+
+    return HTTPException(
+        status_code=422,
+        detail=[
+            {
+                "loc": ["body", 1],
+                "msg": "JSON decode error",
+                "type": "json_invalid",
+            }
+        ],
+    )
+
+
 def _require_proxy_target(
     tool_name: str,
     arguments: Any,
@@ -652,12 +744,173 @@ def _require_proxy_target(
     raise error
 
 
+def _wrap_tool_error(tname: str, e: Exception) -> Any:
+    """Convert an unhandled tool exception into a structured HTTP 500.
+
+    The exception text stays in the server log: it can carry connection
+    strings, internal paths and upstream URLs, and the client only needs to
+    know which tool failed.
+    """
+    from fastapi import HTTPException
+
+    logger.error(
+        "Tool execution failed",
+        tool=tname,
+        exception=traceback.format_exc(),
+    )
+    return HTTPException(
+        status_code=500,
+        detail=f"Tool '{tname}' execution failed",
+    )
+
+
+def _make_async_run(
+    handler: Any,
+    route_table: RouteTable,
+    tool_name: str,
+    matcher_factory: Callable[[], PatternMatcher] | None,
+    principal_resolver: Any | None,
+) -> Any:
+    """Return the async handler that runs one tool call."""
+
+    async def _run(request: Any, payload: Any) -> Any:
+        from fastapi import HTTPException
+
+        # Mark the request so the app's server-error handler can tell a
+        # response-rendering failure from any other 500.
+        request.state.tool_name = tool_name
+        current_route = route_table.get_route(tool_name)
+        if current_route is None or not current_route.enabled:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Tool '{tool_name}' is currently disabled",
+            )
+        principal = getattr(request.state, "principal", None)
+        _require_route_scope(
+            request, current_route, tool_name, principal_resolver, route_table.registry
+        )
+        matcher = matcher_factory() if matcher_factory is not None else None
+        # Validation is CPU-bound; keep this loop free while it runs, the
+        # same way the httpserver handler does.
+        arguments = await asyncio.to_thread(
+            _validate_arguments,
+            current_route,
+            payload,
+            pattern_matcher=matcher,
+        )
+        _require_proxy_target(
+            tool_name, arguments, route_table.registry, principal_resolver, principal
+        )
+        await _require_policy(current_route, arguments, route_table.registry, principal)
+        try:
+            result = await _invoke_tool(
+                route_table.registry, tool_name, handler, arguments, principal
+            )
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise _wrap_tool_error(tool_name, e) from e
+        result = _filtered_result(tool_name, result, principal_resolver, principal)
+        return _tool_result_response(result)
+
+    return _run
+
+
+def _make_sync_run(
+    handler: Any,
+    route_table: RouteTable,
+    tool_name: str,
+    matcher_factory: Callable[[], PatternMatcher] | None,
+    principal_resolver: Any | None,
+) -> Any:
+    """Return the sync handler that runs one tool call."""
+
+    def _run(request: Any, payload: Any) -> Any:
+        from fastapi import HTTPException
+
+        request.state.tool_name = tool_name
+        current_route = route_table.get_route(tool_name)
+        if current_route is None or not current_route.enabled:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Tool '{tool_name}' is currently disabled",
+            )
+        principal = getattr(request.state, "principal", None)
+        _require_route_scope(
+            request, current_route, tool_name, principal_resolver, route_table.registry
+        )
+        matcher = matcher_factory() if matcher_factory is not None else None
+        arguments = _validate_arguments(current_route, payload, pattern_matcher=matcher)
+        _require_proxy_target(
+            tool_name, arguments, route_table.registry, principal_resolver, principal
+        )
+        _require_policy_sync(current_route, arguments, route_table.registry, principal)
+        try:
+            result = _invoke_tool_sync(
+                route_table.registry, tool_name, handler, arguments, principal
+            )
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise _wrap_tool_error(tool_name, e) from e
+        if tool_name == DISCOVERY_TOOL_NAME:
+            result = filter_discovery_result(result, principal_resolver, principal)
+        return _tool_result_response(result)
+
+    return _run
+
+
+def _make_endpoint(
+    run: Any,
+    *,
+    is_async: bool,
+    stream_body: bool,
+    buffered_limit: int,
+) -> Any:
+    """Return the FastAPI endpoint that reads the body and calls *run*."""
+    from fastapi import Body, Request
+
+    if stream_body:
+        if is_async:
+
+            async def _endpoint(request: Request) -> Any:
+                try:
+                    payload = await _read_json_request(request, buffered_limit)
+                except ValueError:
+                    raise _json_invalid() from None
+                return await run(request, payload)
+
+        else:
+
+            async def _endpoint(request: Request) -> Any:
+                try:
+                    payload = await _read_json_request(request, buffered_limit)
+                except ValueError:
+                    raise _json_invalid() from None
+                return await asyncio.to_thread(run, request, payload)
+
+    elif is_async:
+
+        async def _endpoint(data: Annotated[Any, Body()], request: Request) -> Any:
+            return await run(request, data)
+
+    else:
+
+        def _endpoint(data: Annotated[Any, Body()], request: Request) -> Any:
+            return run(request, data)
+
+    return _endpoint
+
+
 def _add_route_from_entry(
     router: "APIRouter",
     route: RouteEntry,
     route_table: RouteTable,
     matcher_factory: Callable[[], PatternMatcher] | None = None,
     principal_resolver: Any | None = None,
+    *,
+    stream_body: bool = False,
+    buffered_limit: int = DEFAULT_MAX_BODY_SIZE,
 ) -> None:
     """Create and register a POST route for a single RouteEntry.
 
@@ -683,26 +936,13 @@ def _add_route_from_entry(
             whose principal may not call this route is refused with ``403``
             before validation or execution. ``None`` keeps the previous
             behaviour.
+        stream_body: Read the body from ``request.stream()`` instead of
+            letting FastAPI parse a ``Body()`` parameter.  The route then
+            accepts the larger streamed cap enforced by the body-size
+            middleware.
+        buffered_limit: Size, in bytes, below which a streamed body stays in
+            memory and is parsed exactly like the buffered path.
     """
-    from fastapi import Body, HTTPException, Request
-
-    def _wrap_tool_error(tname: str, e: Exception) -> HTTPException:
-        """Convert an unhandled tool exception into a structured HTTP 500.
-
-        The exception text stays in the server log: it can carry connection
-        strings, internal paths and upstream URLs, and the client only needs
-        to know which tool failed.
-        """
-        logger.error(
-            "Tool execution failed",
-            tool=tname,
-            exception=traceback.format_exc(),
-        )
-        return HTTPException(
-            status_code=500,
-            detail=f"Tool '{tname}' execution failed",
-        )
-
     summary = (route.description or "")[:120]
     extensions = _openapi_extensions(route) or {}
     # FastAPI no longer derives the request schema from a Pydantic model;
@@ -726,118 +966,30 @@ def _add_route_from_entry(
     # Use factory functions to capture the handler, route_table, and tool_name
     # per iteration via closure.
 
-    if route.is_async:
-
-        def _make_async_endpoint(
-            h: Any = handler,
-            rt: RouteTable = route_table,
-            tname: str = tool_name,
-            mf: Callable[[], PatternMatcher] | None = matcher_factory,
-        ):
-            async def _endpoint(data: Annotated[Any, Body()], request: Request) -> Any:
-                # Mark the request so the app's server-error handler can tell
-                # a response-rendering failure from any other 500.
-                request.state.tool_name = tname
-                current_route = rt.get_route(tname)
-                if current_route is None or not current_route.enabled:
-                    raise HTTPException(
-                        status_code=503,
-                        detail=f"Tool '{tname}' is currently disabled",
-                    )
-                principal = getattr(request.state, "principal", None)
-                _require_route_scope(
-                    request, current_route, tname, principal_resolver, rt.registry
-                )
-                matcher = mf() if mf is not None else None
-                # Validation is CPU-bound; keep this loop free while it runs,
-                # the same way the httpserver handler does.
-                arguments = await asyncio.to_thread(
-                    _validate_arguments,
-                    current_route,
-                    data,
-                    pattern_matcher=matcher,
-                )
-                _require_proxy_target(
-                    tname, arguments, rt.registry, principal_resolver, principal
-                )
-                await _require_policy(current_route, arguments, rt.registry, principal)
-                try:
-                    result = await _invoke_tool(
-                        rt.registry, tname, h, arguments, principal
-                    )
-                except HTTPException:
-                    raise
-                except Exception as e:
-                    raise _wrap_tool_error(tname, e) from e
-                result = _filtered_result(tname, result, principal_resolver, principal)
-                return _tool_result_response(result)
-
-            return _endpoint
-
-        router.add_api_route(
-            route.path,
-            _make_async_endpoint(),
-            methods=["POST"],
-            operation_id=route.tool_name,
-            summary=summary,
-            tags=tags,
-            openapi_extra=extensions,
+    run = (
+        _make_async_run(
+            handler, route_table, tool_name, matcher_factory, principal_resolver
         )
-    else:
-
-        def _make_sync_endpoint(
-            h: Any = handler,
-            rt: RouteTable = route_table,
-            tname: str = tool_name,
-            mf: Callable[[], PatternMatcher] | None = matcher_factory,
-        ):
-            def _endpoint(data: Annotated[Any, Body()], request: Request) -> Any:
-                # Mark the request so the app's server-error handler can tell
-                # a response-rendering failure from any other 500.
-                request.state.tool_name = tname
-                current_route = rt.get_route(tname)
-                if current_route is None or not current_route.enabled:
-                    raise HTTPException(
-                        status_code=503,
-                        detail=f"Tool '{tname}' is currently disabled",
-                    )
-                principal = getattr(request.state, "principal", None)
-                _require_route_scope(
-                    request, current_route, tname, principal_resolver, rt.registry
-                )
-                matcher = mf() if mf is not None else None
-                arguments = _validate_arguments(
-                    current_route, data, pattern_matcher=matcher
-                )
-                _require_proxy_target(
-                    tname, arguments, rt.registry, principal_resolver, principal
-                )
-                _require_policy_sync(current_route, arguments, rt.registry, principal)
-                try:
-                    result = _invoke_tool_sync(
-                        rt.registry, tname, h, arguments, principal
-                    )
-                except HTTPException:
-                    raise
-                except Exception as e:
-                    raise _wrap_tool_error(tname, e) from e
-                if tname == DISCOVERY_TOOL_NAME:
-                    result = filter_discovery_result(
-                        result, principal_resolver, principal
-                    )
-                return _tool_result_response(result)
-
-            return _endpoint
-
-        router.add_api_route(
-            route.path,
-            _make_sync_endpoint(),
-            methods=["POST"],
-            operation_id=route.tool_name,
-            summary=summary,
-            tags=tags,
-            openapi_extra=extensions,
+        if route.is_async
+        else _make_sync_run(
+            handler, route_table, tool_name, matcher_factory, principal_resolver
         )
+    )
+    endpoint = _make_endpoint(
+        run,
+        is_async=route.is_async,
+        stream_body=stream_body,
+        buffered_limit=buffered_limit,
+    )
+    router.add_api_route(
+        route.path,
+        endpoint,
+        methods=["POST"],
+        operation_id=route.tool_name,
+        summary=summary,
+        tags=tags,
+        openapi_extra=extensions,
+    )
 
 
 def route_table_to_router(
@@ -845,6 +997,9 @@ def route_table_to_router(
     prefix: str = "",
     matcher_factory: Callable[[], PatternMatcher] | None = None,
     principal_resolver: Any | None = None,
+    *,
+    stream_body: bool = False,
+    buffered_limit: int = DEFAULT_MAX_BODY_SIZE,
 ) -> "APIRouter":
     """Convert a :class:`~toolregistry_server.RouteTable` into a FastAPI router.
 
@@ -860,6 +1015,9 @@ def route_table_to_router(
             :func:`_add_route_from_entry`.
         principal_resolver: Optional API key resolver; see
             :func:`_add_route_from_entry`.
+        stream_body: Read tool-call bodies from ``request.stream()``; see
+            :func:`_add_route_from_entry`.
+        buffered_limit: In-memory parse threshold for a streamed body.
 
     Returns:
         A :class:`~fastapi.APIRouter` with one POST route per registered tool.
@@ -884,6 +1042,8 @@ def route_table_to_router(
             route_table,
             matcher_factory,
             principal_resolver,
+            stream_body=stream_body,
+            buffered_limit=buffered_limit,
         )
 
     return router
@@ -1261,6 +1421,7 @@ def create_openapi_app(
     enable_etag: bool = True,
     max_sse_subscribers: int | None = None,
     max_body_size: int = DEFAULT_MAX_BODY_SIZE,
+    stream_max_body_size: int = 0,
     regex_timeout: float = DEFAULT_REGEX_TIMEOUT,
     regex_budget: float = DEFAULT_REGEX_BUDGET,
     principal_resolver: Any | None = None,
@@ -1281,7 +1442,14 @@ def create_openapi_app(
             default (64); ``0`` disables the endpoint.
         max_body_size: Largest request body accepted, in bytes. Larger bodies
             return ``413`` with ``{"detail": "Request body too large"}``.
-            Defaults to 1 MiB, the same as the httpserver backend.
+            Defaults to 1 MiB, the same as the httpserver backend.  This
+            remains the cap on every non-POST route.
+        stream_max_body_size: Opt in to reading large tool-call bodies as a
+            stream instead of buffering them.  ``0`` (the default) keeps the
+            previous buffered path and the *max_body_size* refusal.  A
+            positive value must exceed *max_body_size*; ``POST`` routes then
+            accept up to this many bytes and spool a body over
+            *max_body_size* to a temporary file.
         regex_timeout: Per-match ceiling for spec-supplied regexes, in
             seconds. Only used when the optional ``regex`` extra is
             installed; ``0`` disables execution and restores the behaviour
@@ -1309,8 +1477,10 @@ def create_openapi_app(
 
     Raises:
         ImportError: If FastAPI is not installed.
-        ValueError: If *max_body_size* is not positive, or either regex
-            bound is negative or not finite.
+        ValueError: If *max_body_size* is not positive,
+            *stream_max_body_size* is negative or not larger than
+            *max_body_size* when set, or either regex bound is negative or
+            not finite.
     """
     try:
         from fastapi import FastAPI, Request
@@ -1403,10 +1573,13 @@ def create_openapi_app(
     # Add routes from route table
     matcher_factory = build_matcher_factory(regex_timeout, regex_budget)
     log_status(logger, regex_timeout, regex_budget, matcher_factory is not None)
+    streaming = stream_max_body_size > 0
     router = route_table_to_router(
         route_table,
         matcher_factory=matcher_factory,
         principal_resolver=principal_resolver,
+        stream_body=streaming,
+        buffered_limit=max_body_size,
     )
     app.include_router(router)
 
@@ -1415,6 +1588,10 @@ def create_openapi_app(
 
     # Added last so it wraps every other middleware: an oversized body is
     # rejected before routing, auth or ETag short-circuits see it.
-    add_body_size_middleware(app, max_body_size=max_body_size)
+    add_body_size_middleware(
+        app,
+        max_body_size=max_body_size,
+        stream_max_body_size=stream_max_body_size,
+    )
 
     return app

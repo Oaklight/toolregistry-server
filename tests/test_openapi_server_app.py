@@ -672,6 +672,130 @@ class TestBodyLimit:
             app.shutdown()
 
 
+class TestStreamedToolBodies:
+    """Opt-in streaming lets a tool call exceed the buffered limit."""
+
+    @staticmethod
+    def _app(table: RouteTable, *, buffered: int, streamed: int):
+        return create_httpserver_app(
+            table, max_body_size=buffered, stream_max_body_size=streamed
+        )
+
+    def test_streaming_is_off_by_default(self, body_limit_table):
+        app = create_httpserver_app(body_limit_table)
+        assert app.max_body_size == 1_048_576
+
+    def test_body_over_the_buffered_limit_is_accepted(self, body_limit_table):
+        app = self._app(body_limit_table, buffered=1024, streamed=8192)
+        url = _serve(app)
+        try:
+            status, _, body = _call(
+                url, body_limit_table.get_route("echo_len").path, {"text": "x" * 2000}
+            )
+        finally:
+            app.shutdown()
+        assert status == 200
+        assert json.loads(body) == 2000
+
+    def test_body_over_the_streamed_cap_is_a_413(self, body_limit_table):
+        app = self._app(body_limit_table, buffered=1024, streamed=4096)
+        url = _serve(app)
+        try:
+            status, _, body = _call(
+                url, body_limit_table.get_route("echo_len").path, {"text": "x" * 8000}
+            )
+        finally:
+            app.shutdown()
+        assert status == 413
+        assert "too large" in json.loads(body)["detail"].lower()
+
+    def test_small_body_still_takes_the_buffered_path(self, body_limit_table):
+        app = self._app(body_limit_table, buffered=1024, streamed=8192)
+        url = _serve(app)
+        try:
+            status, _, body = _call(
+                url, body_limit_table.get_route("echo_len").path, {"text": "x" * 100}
+            )
+        finally:
+            app.shutdown()
+        assert status == 200
+        assert json.loads(body) == 100
+
+    def test_malformed_json_over_the_buffered_limit_is_a_422(self, body_limit_table):
+        import urllib.error
+        import urllib.request
+
+        app = self._app(body_limit_table, buffered=1024, streamed=8192)
+        url = _serve(app)
+        try:
+            request = urllib.request.Request(
+                url + body_limit_table.get_route("echo_len").path,
+                data=b'{"text": "' + b"x" * 2000,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with pytest.raises(urllib.error.HTTPError) as excinfo:
+                urllib.request.urlopen(request, timeout=5)
+        finally:
+            app.shutdown()
+        assert excinfo.value.code == 422
+        assert json.loads(excinfo.value.read())["detail"][0]["type"] == "json_invalid"
+
+    def test_stream_cap_must_exceed_the_buffered_cap(self, body_limit_table):
+        with pytest.raises(ValueError, match="stream_max_body_size"):
+            create_httpserver_app(
+                body_limit_table, max_body_size=1024, stream_max_body_size=1024
+            )
+        with pytest.raises(ValueError, match="stream_max_body_size"):
+            create_httpserver_app(body_limit_table, stream_max_body_size=-1)
+
+    def test_chunked_body_streams_up_to_the_cap(self, body_limit_table):
+        import http.client
+
+        app = self._app(body_limit_table, buffered=1024, streamed=8192)
+        url = _serve(app)
+        port = int(url.rsplit(":", 1)[1])
+        try:
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            connection.request(
+                "POST",
+                body_limit_table.get_route("echo_len").path,
+                body=iter([b'{"text": "', b"x" * 2000, b'"}']),
+                headers={"Content-Type": "application/json"},
+                encode_chunked=True,
+            )
+            response = connection.getresponse()
+            body = response.read()
+            connection.close()
+        finally:
+            app.shutdown()
+        assert response.status == 200
+        assert json.loads(body) == 2000
+
+    def test_chunked_body_over_the_cap_is_a_413(self, body_limit_table):
+        import http.client
+
+        app = self._app(body_limit_table, buffered=1024, streamed=4096)
+        url = _serve(app)
+        port = int(url.rsplit(":", 1)[1])
+        try:
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            connection.request(
+                "POST",
+                body_limit_table.get_route("echo_len").path,
+                body=iter([b'{"text": "', b"x" * 8000, b'"}']),
+                headers={"Content-Type": "application/json"},
+                encode_chunked=True,
+            )
+            response = connection.getresponse()
+            body = response.read()
+            connection.close()
+        finally:
+            app.shutdown()
+        assert response.status == 413
+        assert "too large" in json.loads(body)["detail"].lower()
+
+
 class TestShutdown:
     def test_shutdown_drains_an_in_flight_request(self, route_table):
         """SIGTERM-equivalent shutdown completes the request already running."""

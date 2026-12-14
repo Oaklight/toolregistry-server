@@ -80,6 +80,17 @@ def _positive_int(text: str) -> int:
     return value
 
 
+def _non_negative_int(text: str) -> int:
+    """Argparse type for a byte count; ``0`` disables the option."""
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid int value: {text!r}") from exc
+    if value < 0:
+        raise argparse.ArgumentTypeError("must not be negative")
+    return value
+
+
 def _non_negative_float(text: str) -> float:
     """Argparse type for a time bound in seconds; ``0`` disables it."""
     try:
@@ -113,7 +124,14 @@ class OpenAPIAdapter(Adapter):
         version: API version string.
         description: API description for OpenAPI schema.
         max_body_size: Largest request body accepted, in bytes. Defaults to
-            1 MiB.
+            1 MiB.  When streaming is disabled this is the transport cap;
+            when it is enabled it is the in-memory parse threshold.
+        stream_max_body_size: Opt in to streaming large tool-call bodies.
+            ``0`` (the default) keeps the buffered path and the
+            *max_body_size* refusal.  A positive value must exceed
+            *max_body_size*; tool routes then read the body as it arrives and
+            accept up to this many bytes, spooling a body over
+            *max_body_size* to a temporary file.
         regex_timeout: Per-match ceiling for spec-supplied regexes, in
             seconds. Requires the optional ``regex`` extra; ``0`` disables
             execution and keeps spec patterns out of validation.
@@ -141,6 +159,7 @@ class OpenAPIAdapter(Adapter):
         version: str = "1.0.0",
         description: str = "OpenAPI server for ToolRegistry tools",
         max_body_size: int = DEFAULT_MAX_BODY_SIZE,
+        stream_max_body_size: int = 0,
         regex_timeout: float = DEFAULT_REGEX_TIMEOUT,
         regex_budget: float = DEFAULT_REGEX_BUDGET,
         principal_resolver: Any | None = None,
@@ -172,6 +191,7 @@ class OpenAPIAdapter(Adapter):
             description=description,
             tokens=tokens,
             max_body_size=max_body_size,
+            stream_max_body_size=stream_max_body_size,
             regex_timeout=regex_timeout,
             regex_budget=regex_budget,
             principal_resolver=principal_resolver,
@@ -257,6 +277,17 @@ class OpenAPIAdapter(Adapter):
             ),
         )
         parser.add_argument(
+            "--stream-max-body-size",
+            type=_non_negative_int,
+            default=0,
+            metavar="BYTES",
+            help=(
+                "Stream large tool-call bodies instead of buffering them; "
+                "tool routes then accept up to BYTES. Must exceed "
+                "--max-body-size. 0 disables streaming (default)"
+            ),
+        )
+        parser.add_argument(
             "--regex-timeout",
             type=_non_negative_float,
             default=DEFAULT_REGEX_TIMEOUT,
@@ -320,6 +351,7 @@ class OpenAPIAdapter(Adapter):
             version=kwargs.pop("version", identity.version),
             description=kwargs.pop("description", identity.description),
             max_body_size=kwargs.pop("max_body_size", DEFAULT_MAX_BODY_SIZE),
+            stream_max_body_size=kwargs.pop("stream_max_body_size", 0),
             regex_timeout=kwargs.pop("regex_timeout", DEFAULT_REGEX_TIMEOUT),
             regex_budget=kwargs.pop("regex_budget", DEFAULT_REGEX_BUDGET),
             principal_resolver=principal_resolver,
