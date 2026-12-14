@@ -709,8 +709,22 @@ class GatewayAdminHost:
                 server.stop()
 
 
+class _ProxyTooLarge(Exception):
+    """A proxied body crossed :data:`MAX_PROXY_BYTES`."""
+
+
 class GatewayAdminProxyASGI:
     """Reverse-proxy the admin frontend to the loopback panel.
+
+    Both directions stream.  The incoming ASGI body is forwarded to the
+    panel chunk by chunk, and the panel's response is forwarded to the
+    client as it arrives, so neither side is held whole in memory.
+
+    This proxy never redirects or retries.  The request body is consumed
+    once, exactly as the client sent it; if the panel connection fails
+    before the response starts, the client gets a clear ``502`` and no
+    replay is attempted.  That is deliberate: a streamed body has no
+    replayable source, and buffering it here would defeat the point.
 
     Args:
         host: The panel host that owns the listener lifecycle.
@@ -732,51 +746,359 @@ class GatewayAdminProxyASGI:
             await _json(send, 502, {"detail": f"admin panel unavailable: {exc}"})
             return
 
-        body = await _read_body(receive)
-        if body is None:
-            await _json(send, 413, {"detail": "request body too large"})
-            return
+        await _proxy_request(port, scope, receive, send)
 
-        try:
-            status, headers, response_body = await _forward(port, scope, body)
-        except Exception as exc:
-            logger.error("Gateway admin proxy failed", exception=str(exc))
-            await _json(send, 502, {"detail": f"admin panel proxy failed: {exc}"})
-            return
 
-        await send(
-            {
-                "type": "http.response.start",
-                "status": status,
-                "headers": headers,
-            }
+def _declared_content_length(scope: Any) -> int | None:
+    """Return the request's declared ``Content-Length``, when valid."""
+    for name, value in scope.get("headers", []):
+        if name.lower() == b"content-length":
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+async def _proxy_request(port: int, scope: Any, receive: Any, send: Any) -> None:
+    """Forward one request to the panel and stream the response back.
+
+    Args:
+        port: Loopback port of the panel.
+        scope: ASGI HTTP scope.
+        receive: ASGI receive callable; called once per request-body chunk.
+        send: ASGI send callable; each response chunk is forwarded as it
+            arrives.
+
+    The request body is consumed exactly once.  A panel connection that
+    fails before the response starts becomes a ``502``; after the response
+    starts the client keeps the response it has and the connection closes.
+    """
+    declared = _declared_content_length(scope)
+    if declared is not None and declared > MAX_PROXY_BYTES:
+        await _json(send, 413, {"detail": "request body too large"})
+        return
+
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection("127.0.0.1", port), timeout=PROXY_TIMEOUT
         )
-        await send({"type": "http.response.body", "body": response_body})
+    except Exception as exc:
+        logger.error("Gateway admin panel is unavailable", exception=str(exc))
+        await _json(send, 502, {"detail": f"admin panel unavailable: {exc}"})
+        return
+
+    try:
+        refusal = await _send_panel_request(writer, scope, receive, declared)
+        if refusal is not None:
+            status, detail = refusal
+            await _json(send, status, {"detail": detail})
+            return
+        await _relay_panel_response(reader, scope.get("method", "GET").upper(), send)
+    finally:
+        writer.close()
+        with contextlib.suppress(Exception):  # pragma: no cover - best effort
+            await writer.wait_closed()
 
 
-async def _read_body(receive: Any) -> bytes | None:
-    """Read a complete ASGI request body.
+def _request_framing(scope: Any, declared: int | None) -> tuple[str, bool, bool]:
+    """Return the method and request-body framing for the panel.
+
+    A GET or HEAD normally has no body.  Send no request framing for one,
+    so a panel that answers after reading only the head is not waiting for
+    a chunked terminator.  A body hint still streams.
+    """
+    method = scope.get("method", "GET").upper()
+    hinted = any(
+        name.lower() == b"transfer-encoding" for name, _ in scope.get("headers", [])
+    )
+    has_body = declared is not None or method not in ("GET", "HEAD") or hinted
+    return method, has_body, declared is None and has_body
+
+
+async def _send_panel_request(
+    writer: asyncio.StreamWriter,
+    scope: Any,
+    receive: Any,
+    declared: int | None,
+) -> tuple[int, str] | None:
+    """Write the head and stream the body to the panel.
+
+    Returns:
+        A ``(status, detail)`` refusal, or ``None`` when the request reached
+        the panel.
+    """
+    method, has_body, chunked = _request_framing(scope, declared)
+    head = method.encode("latin-1") + b" " + _request_target(scope) + b" HTTP/1.1\r\n"
+    lines = b"".join(
+        name + b": " + value + b"\r\n"
+        for name, value in _request_headers(
+            scope, content_length=declared, chunked=chunked
+        )
+    )
+    try:
+        writer.write(head + lines + b"\r\n")
+        await asyncio.wait_for(writer.drain(), timeout=PROXY_TIMEOUT)
+        if has_body:
+            await _stream_request_body(receive, writer, declared, chunked)
+    except _ProxyTooLarge:
+        return 413, "request body too large"
+    except Exception as exc:
+        logger.error("Gateway admin upload failed", exception=str(exc))
+        return 502, f"admin panel proxy failed: {exc}"
+    return None
+
+
+async def _relay_panel_response(
+    reader: asyncio.StreamReader, method: str, send: Any
+) -> None:
+    """Read the panel's response and forward it as it arrives."""
+    try:
+        status, raw_headers = await _read_response_head(reader)
+    except Exception as exc:
+        logger.error("Gateway admin proxy failed", exception=str(exc))
+        await _json(send, 502, {"detail": f"admin panel proxy failed: {exc}"})
+        return
+
+    try:
+        too_large = _declared_response_too_large(raw_headers, method, status)
+    except ValueError as exc:
+        await _json(send, 502, {"detail": f"admin panel proxy failed: {exc}"})
+        return
+    if too_large:
+        await _json(send, 502, {"detail": "admin panel response is too large"})
+        return
+
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status,
+            "headers": _response_headers(raw_headers, status, method),
+        }
+    )
+    if method == "HEAD" or status in (204, 304):
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+        return
+    await _relay_response_body(reader, raw_headers, send)
+
+
+async def _relay_response_body(
+    reader: asyncio.StreamReader,
+    raw_headers: Sequence[tuple[bytes, bytes]],
+    send: Any,
+) -> None:
+    """Forward the panel's body chunks, then finish the response."""
+    try:
+        async for chunk in _iter_response_body(reader, raw_headers):
+            if chunk:
+                await send(
+                    {"type": "http.response.body", "body": chunk, "more_body": True}
+                )
+    except Exception as exc:
+        # The status line and some chunks are already on the wire, so there
+        # is no clean error response left to send.  Closing the connection is
+        # the honest signal that the body is incomplete.
+        logger.warning("Gateway admin response ended early", exception=str(exc))
+        return
+    await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+
+def _declared_chunk(
+    chunk: bytes, declared: int | None, remaining: int
+) -> tuple[bytes, int]:
+    """Clamp one ASGI chunk to the declared length and update the remainder."""
+    if declared is None:
+        return chunk, remaining
+    chunk = chunk[:remaining]
+    return chunk, remaining - len(chunk)
+
+
+def _body_complete(message: Any, declared: int | None, remaining: int) -> bool:
+    """Return whether the request body is complete after this message."""
+    return not message.get("more_body", False) or (
+        declared is not None and remaining == 0
+    )
+
+
+async def _write_body_chunk(
+    writer: asyncio.StreamWriter, chunk: bytes, chunked: bool
+) -> None:
+    """Write one request-body chunk, framed when the request is chunked."""
+    if not chunk:
+        return
+    if chunked:
+        writer.write(f"{len(chunk):X}\r\n".encode("ascii") + chunk + b"\r\n")
+    else:
+        writer.write(chunk)
+    await asyncio.wait_for(writer.drain(), timeout=PROXY_TIMEOUT)
+
+
+async def _stream_request_body(
+    receive: Any,
+    writer: asyncio.StreamWriter,
+    declared: int | None,
+    chunked: bool,
+) -> None:
+    """Forward the ASGI request body to the panel as it arrives.
 
     Args:
         receive: ASGI receive callable.
+        writer: Connection to the panel.
+        declared: Declared ``Content-Length``, or ``None`` for a chunked
+            request.
+        chunked: Whether to frame the body with ``Transfer-Encoding:
+            chunked``.
 
-    Returns:
-        The body, or ``None`` when it exceeds :data:`MAX_PROXY_BYTES`.
+    Raises:
+        _ProxyTooLarge: The body crossed :data:`MAX_PROXY_BYTES`.
+        ConnectionError: The client stopped before the declared length, or
+            the panel connection failed.
     """
-    chunks: list[bytes] = []
     total = 0
+    remaining = declared if declared is not None else 0
     while True:
         message = await receive()
         if message["type"] != "http.request":
             break
-        chunk = message.get("body", b"")
+        chunk, remaining = _declared_chunk(
+            message.get("body", b""), declared, remaining
+        )
         total += len(chunk)
         if total > MAX_PROXY_BYTES:
-            return None
-        chunks.append(chunk)
-        if not message.get("more_body"):
+            raise _ProxyTooLarge
+        await _write_body_chunk(writer, chunk, chunked)
+        if _body_complete(message, declared, remaining):
             break
-    return b"".join(chunks)
+
+    if declared is not None and remaining:
+        raise ConnectionError(
+            f"client stopped {remaining} bytes short of Content-Length"
+        )
+    if chunked:
+        writer.write(b"0\r\n\r\n")
+        await asyncio.wait_for(writer.drain(), timeout=PROXY_TIMEOUT)
+
+
+async def _read_response_head(
+    reader: asyncio.StreamReader,
+) -> tuple[int, list[tuple[bytes, bytes]]]:
+    """Read the status line and headers of a panel response."""
+    status_line = await asyncio.wait_for(reader.readline(), timeout=PROXY_TIMEOUT)
+    parts = status_line.split()
+    if len(parts) < 2:
+        raise ValueError(f"malformed status line: {status_line!r}")
+    status = int(parts[1])
+
+    raw_headers: list[tuple[bytes, bytes]] = []
+    while True:
+        line = await asyncio.wait_for(reader.readline(), timeout=PROXY_TIMEOUT)
+        if line in (b"\r\n", b"\n", b""):
+            break
+        name, _, value = line.partition(b":")
+        raw_headers.append((name.strip().lower(), value.strip()))
+    return status, raw_headers
+
+
+def _response_headers(
+    raw_headers: Sequence[tuple[bytes, bytes]], status: int, method: str
+) -> list[tuple[bytes, bytes]]:
+    """Return the panel headers to send to the client.
+
+    Hop-by-hop framing headers are dropped: the ASGI server owns the client
+    connection's framing.  A known body length is forwarded so the client
+    sees it; a chunked or delimited panel response is sent without a length
+    and the ASGI server chunks it.
+    """
+    headers = [(name, value) for name, value in raw_headers if name not in _HOP_BY_HOP]
+    if method == "HEAD" or status in (204, 304):
+        headers.append((b"content-length", b"0"))
+        return headers
+    length = _header(raw_headers, b"content-length")
+    if length is not None:
+        headers.append((b"content-length", length))
+    return headers
+
+
+def _declared_response_too_large(
+    raw_headers: Sequence[tuple[bytes, bytes]], method: str, status: int
+) -> bool:
+    """Return whether a declared response length exceeds the proxy cap.
+
+    Raises:
+        ValueError: If the declared length is not a valid integer.
+    """
+    if method == "HEAD" or status in (204, 304):
+        return False
+    length = _header(raw_headers, b"content-length")
+    if length is None:
+        return False
+    try:
+        size = int(length)
+    except ValueError as exc:
+        raise ValueError(f"invalid Content-Length: {length!r}") from exc
+    return size > MAX_PROXY_BYTES
+
+
+async def _iter_response_body(
+    reader: asyncio.StreamReader,
+    raw_headers: Sequence[tuple[bytes, bytes]],
+):
+    """Yield the panel response body in chunks as it arrives."""
+    if _header(raw_headers, b"transfer-encoding") == b"chunked":
+        async for chunk in _iter_chunked(reader):
+            yield chunk
+        return
+
+    length = _header(raw_headers, b"content-length")
+    if length is not None:
+        size = int(length)
+        remaining = size
+        total = 0
+        while remaining:
+            data = await asyncio.wait_for(
+                reader.read(min(remaining, 65536)), timeout=PROXY_TIMEOUT
+            )
+            if not data:
+                raise ValueError("admin panel response ended early")
+            remaining -= len(data)
+            total += len(data)
+            if total > MAX_PROXY_BYTES:
+                raise ValueError("admin panel response is too large")
+            yield data
+        return
+
+    total = 0
+    while True:
+        chunk = await asyncio.wait_for(reader.read(65536), timeout=PROXY_TIMEOUT)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_PROXY_BYTES:
+            raise ValueError("admin panel response is too large")
+        yield chunk
+
+
+async def _iter_chunked(reader: asyncio.StreamReader):
+    """Yield a chunked response body's data, one panel chunk at a time."""
+    total = 0
+    while True:
+        line = await asyncio.wait_for(reader.readline(), timeout=PROXY_TIMEOUT)
+        size = int(line.split(b";", 1)[0].strip(), 16)
+        if size == 0:
+            # Consume the trailer section.
+            while True:
+                trailer = await asyncio.wait_for(
+                    reader.readline(), timeout=PROXY_TIMEOUT
+                )
+                if trailer in (b"\r\n", b"\n", b""):
+                    break
+            break
+        total += size
+        if total > MAX_PROXY_BYTES:
+            raise ValueError("admin panel response is too large")
+        data = await asyncio.wait_for(reader.readexactly(size), timeout=PROXY_TIMEOUT)
+        await asyncio.wait_for(reader.readexactly(2), timeout=PROXY_TIMEOUT)
+        yield data
 
 
 def _request_target(scope: Any) -> bytes:
@@ -787,39 +1109,6 @@ def _request_target(scope: Any) -> bytes:
     if query:
         target = target + b"?" + query
     return target
-
-
-def _request_headers(scope: Any, body: bytes) -> list[tuple[bytes, bytes]]:
-    """Return the headers to send to the panel.
-
-    Any inbound ``Forwarded``, ``X-Forwarded-For``, ``X-Forwarded-Proto``
-    or ``X-Forwarded-Host`` is dropped: only this proxy may say where the
-    request came from, and what it says is what the ASGI scope saw.  The
-    value is replaced, never appended to, so a client cannot choose its own
-    place in the chain; RFC 7239 ``Forwarded`` is not replaced because the
-    panel does not read it.  A scope without a client (for example a test
-    harness) forwards no ``X-Forwarded-For`` at all rather than trusting
-    what the client wrote.
-    """
-    incoming = scope.get("headers", [])
-    headers = [
-        (name, value)
-        for name, value in incoming
-        if name.lower() not in _HOP_BY_HOP and name.lower() not in _FORWARDED_HEADERS
-    ]
-    client = scope.get("client")
-    if client and client[0]:
-        headers.append((b"x-forwarded-for", str(client[0]).encode("latin-1")))
-    scheme = scope.get("scheme")
-    if scheme:
-        headers.append((b"x-forwarded-proto", scheme.encode("latin-1")))
-    host = _incoming_host(incoming)
-    if host is not None:
-        headers.append((b"x-forwarded-host", host))
-    headers.append((b"connection", b"close"))
-    if body:
-        headers.append((b"content-length", str(len(body)).encode("latin-1")))
-    return headers
 
 
 def _incoming_host(headers: Sequence[tuple[bytes, bytes]]) -> bytes | None:
@@ -838,70 +1127,89 @@ def _binds_loopback(host: str) -> bool:
         return False
 
 
+def _request_headers(
+    scope: Any,
+    body: bytes = b"",
+    *,
+    content_length: int | None = None,
+    chunked: bool = False,
+) -> list[tuple[bytes, bytes]]:
+    """Return the headers to send to the panel.
+
+    Any inbound ``Forwarded``, ``X-Forwarded-For``, ``X-Forwarded-Proto``
+    or ``X-Forwarded-Host`` is dropped: only this proxy may say where the
+    request came from, and what it says is what the ASGI scope saw.  The
+    value is replaced, never appended to, so a client cannot choose its own
+    place in the chain; RFC 7239 ``Forwarded`` is not replaced because the
+    panel does not read it.  A scope without a client (for example a test
+    harness) forwards no ``X-Forwarded-For`` at all rather than trusting
+    what the client wrote.
+
+    The body is framed by *content_length* when declared, by
+    ``Transfer-Encoding: chunked`` when *chunked* is true, or by the length
+    of *body* for an in-memory request.  Framing headers received from the
+    client are hop-by-hop and already dropped.
+    """
+    incoming = scope.get("headers", [])
+    headers = [
+        (name, value)
+        for name, value in incoming
+        if name.lower() not in _HOP_BY_HOP and name.lower() not in _FORWARDED_HEADERS
+    ]
+    client = scope.get("client")
+    if client and client[0]:
+        headers.append((b"x-forwarded-for", str(client[0]).encode("latin-1")))
+    scheme = scope.get("scheme")
+    if scheme:
+        headers.append((b"x-forwarded-proto", scheme.encode("latin-1")))
+    host = _incoming_host(incoming)
+    if host is not None:
+        headers.append((b"x-forwarded-host", host))
+    headers.append((b"connection", b"close"))
+    if content_length is not None:
+        headers.append((b"content-length", str(content_length).encode("latin-1")))
+    elif chunked:
+        headers.append((b"transfer-encoding", b"chunked"))
+    elif body:
+        headers.append((b"content-length", str(len(body)).encode("latin-1")))
+    return headers
+
+
 async def _forward(
     port: int, scope: Any, body: bytes
 ) -> tuple[int, list[tuple[bytes, bytes]], bytes]:
-    """Send one request to the panel and read its complete response.
+    """Send one in-memory request to the panel and collect the response.
 
-    Args:
-        port: Loopback port of the panel.
-        scope: ASGI HTTP scope.
-        body: Request body.
-
-    Returns:
-        ``(status, headers, body)`` ready for an ASGI response.
-
-    Raises:
-        TimeoutError: If the panel does not answer within the timeout.
-        ValueError: If the panel response is malformed.
+    Kept for tests and callers that already hold a body.  The production
+    proxy uses :func:`_proxy_request` so the body is never buffered.
     """
-    reader, writer = await asyncio.wait_for(
-        asyncio.open_connection("127.0.0.1", port), timeout=PROXY_TIMEOUT
+    if body:
+        headers = list(scope.get("headers", []))
+        if not any(name.lower() == b"content-length" for name, _ in headers):
+            headers.append((b"content-length", str(len(body)).encode("latin-1")))
+        scope = {**scope, "headers": headers}
+    messages = [{"type": "http.request", "body": body, "more_body": False}]
+
+    async def receive() -> Any:
+        if messages:
+            return messages.pop(0)
+        return {"type": "http.disconnect"}
+
+    captured: dict[str, Any] = {"status": 0, "headers": [], "body": bytearray()}
+
+    async def send(message: Any) -> None:
+        if message["type"] == "http.response.start":
+            captured["status"] = message["status"]
+            captured["headers"] = list(message.get("headers", []))
+        elif message["type"] == "http.response.body":
+            captured["body"].extend(message.get("body", b""))
+
+    await _proxy_request(port, scope, receive, send)
+    return (
+        captured["status"],
+        captured["headers"],
+        bytes(captured["body"]),
     )
-    try:
-        head = (
-            scope["method"].encode("latin-1")
-            + b" "
-            + _request_target(scope)
-            + b" HTTP/1.1\r\n"
-        )
-        lines = b"".join(
-            name + b": " + value + b"\r\n"
-            for name, value in _request_headers(scope, body)
-        )
-        writer.write(head + lines + b"\r\n" + body)
-        await asyncio.wait_for(writer.drain(), timeout=PROXY_TIMEOUT)
-
-        status_line = await asyncio.wait_for(reader.readline(), timeout=PROXY_TIMEOUT)
-        parts = status_line.split()
-        if len(parts) < 2:
-            raise ValueError(f"malformed status line: {status_line!r}")
-        status = int(parts[1])
-
-        raw_headers: list[tuple[bytes, bytes]] = []
-        while True:
-            line = await asyncio.wait_for(reader.readline(), timeout=PROXY_TIMEOUT)
-            if line in (b"\r\n", b"\n", b""):
-                break
-            name, _, value = line.partition(b":")
-            raw_headers.append((name.strip().lower(), value.strip()))
-
-        response_body = await _read_response_body(
-            reader, raw_headers, scope.get("method", "GET")
-        )
-    finally:
-        writer.close()
-        with contextlib.suppress(Exception):  # pragma: no cover - best effort
-            await writer.wait_closed()
-
-    headers = [(name, value) for name, value in raw_headers if name not in _HOP_BY_HOP]
-    # A 204/304 response carries no body, and HEAD answers only headers.
-    if status in (204, 304) or scope.get("method", "GET").upper() == "HEAD":
-        headers.append((b"content-length", b"0"))
-        response_body = b""
-    else:
-        headers.append((b"content-length", str(len(response_body)).encode("latin-1")))
-    return status, headers, response_body
 
 
 def _header(raw_headers: Sequence[tuple[bytes, bytes]], name: bytes) -> bytes | None:
@@ -910,68 +1218,6 @@ def _header(raw_headers: Sequence[tuple[bytes, bytes]], name: bytes) -> bytes | 
         if header == name:
             return value
     return None
-
-
-async def _read_response_body(
-    reader: asyncio.StreamReader,
-    raw_headers: Sequence[tuple[bytes, bytes]],
-    method: str,
-) -> bytes:
-    """Read the response body according to its framing headers."""
-    if method.upper() == "HEAD":
-        return b""
-    if _header(raw_headers, b"transfer-encoding") == b"chunked":
-        return await _read_chunked(reader)
-    length = _header(raw_headers, b"content-length")
-    if length is not None:
-        try:
-            size = int(length)
-        except ValueError as exc:
-            raise ValueError(f"invalid Content-Length: {length!r}") from exc
-        if size > MAX_PROXY_BYTES:
-            raise ValueError("admin panel response is too large")
-        return await asyncio.wait_for(reader.readexactly(size), timeout=PROXY_TIMEOUT)
-    return await _read_to_eof(reader)
-
-
-async def _read_chunked(reader: asyncio.StreamReader) -> bytes:
-    """Decode a chunked response body."""
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        line = await asyncio.wait_for(reader.readline(), timeout=PROXY_TIMEOUT)
-        size = int(line.split(b";", 1)[0].strip(), 16)
-        if size == 0:
-            # Consume the trailer section.
-            while True:
-                trailer = await asyncio.wait_for(
-                    reader.readline(), timeout=PROXY_TIMEOUT
-                )
-                if trailer in (b"\r\n", b"\n", b""):
-                    break
-            break
-        total += size
-        if total > MAX_PROXY_BYTES:
-            raise ValueError("admin panel response is too large")
-        chunks.append(
-            await asyncio.wait_for(reader.readexactly(size + 2), timeout=PROXY_TIMEOUT)
-        )
-    return b"".join(chunk[:-2] for chunk in chunks)
-
-
-async def _read_to_eof(reader: asyncio.StreamReader) -> bytes:
-    """Read a response body that has no explicit length."""
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        chunk = await asyncio.wait_for(reader.read(65536), timeout=PROXY_TIMEOUT)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > MAX_PROXY_BYTES:
-            raise ValueError("admin panel response is too large")
-        chunks.append(chunk)
-    return b"".join(chunks)
 
 
 async def _json(send: Any, status: int, payload: Mapping[str, Any]) -> None:
