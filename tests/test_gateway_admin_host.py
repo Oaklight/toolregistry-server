@@ -201,7 +201,24 @@ class TestGatewayExtensionPages:
                 listed = await client.get("/admin/ext/gateway/keys", headers=_OPERATOR)
         finally:
             await gateway.shutdown()
-        assert empty.json() == {"keys": []}
+        # The gateway serves a static token, so an empty key store still
+        # lists that token as a read-only row.
+        assert empty.json() == {
+            "keys": [
+                {
+                    "id": "env-1",
+                    "source": "env",
+                    "env_index": 1,
+                    "label": None,
+                    "scopes": None,
+                    "created_at": None,
+                    "expires_at": None,
+                    "last_used_at": None,
+                    "revoked_at": None,
+                    "read_only": True,
+                }
+            ]
+        }
         assert created.status_code == 201
         assert created.headers["cache-control"] == "no-store"
         assert created.json()["label"] == "ci"
