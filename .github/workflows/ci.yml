@@ -10,7 +10,8 @@ jobs:
   # Path-filter grouping: a pull request that touches none of these paths
   # (documentation, for example) skips the heavy suites.  `.github/workflows/**`
   # is part of `code`, so editing a workflow still runs them and the edit is
-  # validated.  The `lint` job below stays unconditional.
+  # validated.  A push to master is never filtered, so a merge is always
+  # fully tested.  The `lint` job below stays unconditional.
   changes:
     runs-on: ubuntu-latest
     permissions:
@@ -53,7 +54,7 @@ jobs:
 
   test:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -81,7 +82,7 @@ jobs:
   # branch is not current would ship untested. Pin one leg to v1.
   test-mcp-v1:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -114,7 +115,7 @@ jobs:
   # release lands.
   test-core-master:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -164,7 +165,7 @@ jobs:
   # changes what validation enforces (and how `additionalProperties` behaves).
   test-regex:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -192,7 +193,7 @@ jobs:
 
   build:
     needs: [changes, lint, test]
-    if: needs.changes.outputs.code == 'true'
+    if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
