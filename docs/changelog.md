@@ -8,6 +8,8 @@
 
 ### 变更
 
+- **`/api/logs` 比被它取代的 core 处理器更严格、信息更多**：`limit` 必须是 1 到 1000 的整数（0、超过 1000 或非数字返回 400）；`has_warnings` 必须是 `true` 或 `false`（其他值返回 400）；未知的 `status` 返回空列表，而不是返回全部。`/api/logs/stats` 不再报告 `total_added` 与 `max_entries`，改为报告 `by_key` 与 `by_outcome`，接受与表格相同的筛选条件，并按结果而不是状态统计被拒绝和繁忙的调用。日志条目新增 `principal`、`outcome` 与 ISO 格式的 `timestamp`。
+- **技能路由在没有 Agent Skills 的 core 上降级**：已安装的 `toolregistry` 不含 Agent Skills（已发布的 0.21.0 及更早版本）时，`GET /api/skills` 返回空列表并带 `available: false`，单个技能路由返回 404，Skills 标签页会说明原因。
 - **管理面板迁入 `toolregistry-server`**：面板服务、处理器、认证、扩展契约（`ADMIN_EXTENSION_API`，仍为版本 1）、来源注册与 Web UI 现位于 `toolregistry_server.admin`。网关的 admin 前端改用该模块，不再使用 `toolregistry.admin`。`ExecutionLog` 保留在核心库。来源注册从 `toolregistry.netpolicy` 导入出站策略。
 - **来源、工具、日志只保留一套标签页**：网关扩展不再提供自己的来源、工具、日志标签页，只保留密钥、客户端、前端、隧道。来源卡片新增编辑、测试、重试、刷新、授权、移除和工具列表操作；工具详情对话框新增操作员调用测试。`/ext/gateway/{sources,tools,logs}` 路由不变。
 - **内置日志标签页的筛选**：`GET /api/logs` 与 `/api/logs/stats` 支持 `outcome`、`key_id`、`key_label`、`since`、`until`，条目带 `principal`。日志页新增“主体”列，并在未启用执行日志时给出提示。
