@@ -249,7 +249,7 @@ tool_metadata:
 
 A protocol error means the call itself was invalid, so it should not be fed back to the model as a tool result. An execution error is model-visible: the LLM reads the message and can retry or change approach. That message is a stable `Tool '<name>' execution failed`; the exception text — which can carry connection strings, internal paths and upstream URLs — stays in the server log. Disabled tools report the disable reason in the error message.
 
-Bad arguments are deliberately *not* a protocol error even though they are also a request problem: the text (`Expected int at 'a', got str`) is what lets the model correct itself. The same reasoning keeps the `call_deferred` dispatcher's answer a tool result — its text is guidance ("tool 'ghost' not found in registry. Did you mean: …") aimed at the model. A host that switches on `-32602` therefore sees one shape for "that name is not a tool here" when calling directly, and another when dispatching through `call_deferred`.
+Bad arguments are deliberately *not* a protocol error even though they are also a request problem: the text (`Expected int at 'a', got str`) is what lets the model correct itself. Validation applies to signature-derived tools, proxy tools checked against their served JSON Schema, and the arguments a `call_deferred` call forwards to its deferred target; the message names the tool whose arguments failed. The same reasoning keeps the `call_deferred` dispatcher's answer a tool result — its text is guidance ("tool 'ghost' not found in registry. Did you mean: …") aimed at the model. A host that switches on `-32602` therefore sees one shape for "that name is not a tool here" when calling directly, and another when dispatching through `call_deferred`.
 
 ## API Reference
 

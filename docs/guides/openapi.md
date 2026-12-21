@@ -7,7 +7,7 @@ The OpenAPI adapter exposes `ToolRegistry` tools as RESTful HTTP endpoints, usin
 The adapter automatically:
 
 - Creates POST endpoints for each registered tool
-- Validates each request body against the route's served JSON Schema (or, for signature-derived tools, the tool's own validation model)
+- Validates each request body against the route's served JSON Schema (or, for signature-derived tools, the tool's own validation model), including the arguments a `call_deferred` call forwards to its deferred target
 - Produces an OpenAPI schema (accessible at `/openapi.json`)
 - Provides a `/tools` metadata endpoint listing available tools
 - Supports runtime enable/disable of individual tools
