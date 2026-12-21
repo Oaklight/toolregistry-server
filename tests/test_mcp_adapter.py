@@ -1491,6 +1491,29 @@ class TestParameterValidation:
         assert "execution failed" not in text
 
     @pytest.mark.asyncio
+    async def test_proxy_generic_object_schema_keeps_args(
+        self, mock_registry: MagicMock
+    ) -> None:
+        """A schema with no declared properties must not drop every argument."""
+
+        def proxy(**kwargs: Any) -> dict[str, Any]:
+            """Echo the received arguments."""
+            return kwargs
+
+        tool = Tool(
+            name="proxy",
+            description="generic proxy tool",
+            parameters={"type": "object"},
+            callable=proxy,
+        )
+        mock_registry._tools = {"proxy": tool}
+        server = route_table_to_mcp_server(RouteTable(mock_registry))
+        async with create_test_client(server) as client:
+            result = await client.call_tool("proxy", {"x": 1})
+        assert get_field(result, "is_error", "isError") is False
+        assert json.loads(result.content[0].text) == {"x": 1}
+
+    @pytest.mark.asyncio
     async def test_proxy_tool_rejects_undeclared_args(
         self, mock_registry: MagicMock
     ) -> None:
@@ -2102,6 +2125,44 @@ class TestCallDeferred:
         assert "limit" in text
         assert "Expected int" in text
         assert "execution failed" not in text
+
+    async def test_call_deferred_target_bool_string_coerced(self) -> None:
+        """MCP string-boolean coercion reaches a deferred target's schema."""
+        import dataclasses
+
+        from toolregistry import ToolRegistry
+
+        registry = ToolRegistry(tool_discovery=True)
+
+        def check(query: str, flag: bool = False) -> str:
+            """Check with a bool parameter."""
+            return f"flag={flag}({type(flag).__name__})"
+
+        tool = Tool.from_function(check)
+        tool = dataclasses.replace(
+            tool,
+            metadata=dataclasses.replace(tool.metadata, defer=True),
+        )
+        registry.register(tool)
+        server = route_table_to_mcp_server(RouteTable(registry))
+        async with create_test_client(server) as client:
+            result = await client.call_tool(
+                "call_deferred",
+                {"_target_tool": "check", "query": "x", "flag": "true"},
+            )
+        assert get_field(result, "is_error", "isError") is False
+        assert "flag=True(bool)" in result.content[0].text
+
+    async def test_disabled_deferred_target_does_not_disclose_schema(
+        self, discovery_route_table: RouteTable
+    ) -> None:
+        """A disabled target is not validated, so its fields are not named."""
+        discovery_route_table.disable("search", "maintenance")
+        server = route_table_to_mcp_server(discovery_route_table)
+        async with create_test_client(server) as client:
+            result = await client.call_tool("call_deferred", {"_target_tool": "search"})
+        assert get_field(result, "is_error", "isError") is True
+        assert "Missing required field 'query'" not in result.content[0].text
 
     async def test_discover_tools_returns_deferred_schema(
         self, discovery_route_table: RouteTable

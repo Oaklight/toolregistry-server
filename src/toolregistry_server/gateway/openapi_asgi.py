@@ -33,6 +33,7 @@ from ..adapters.openapi.adapter import (
     RequestValidationError,
     _openapi_extensions,
     _validate_arguments,
+    _validate_deferred_arguments,
 )
 from ..adapters.openapi.serialisation import encode_tool_result
 from ..isolation import (
@@ -802,6 +803,12 @@ def _make_async_run(
             tool_name, arguments, route_table.registry, principal_resolver, principal
         )
         await _require_policy(current_route, arguments, route_table.registry, principal)
+        arguments = _validate_deferred_arguments(
+            current_route,
+            arguments,
+            registry=route_table.registry,
+            pattern_matcher=matcher,
+        )
         try:
             result = await _invoke_tool(
                 route_table.registry, tool_name, handler, arguments, principal
@@ -845,6 +852,12 @@ def _make_sync_run(
             tool_name, arguments, route_table.registry, principal_resolver, principal
         )
         _require_policy_sync(current_route, arguments, route_table.registry, principal)
+        arguments = _validate_deferred_arguments(
+            current_route,
+            arguments,
+            registry=route_table.registry,
+            pattern_matcher=matcher,
+        )
         try:
             result = _invoke_tool_sync(
                 route_table.registry, tool_name, handler, arguments, principal

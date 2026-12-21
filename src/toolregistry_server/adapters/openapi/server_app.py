@@ -84,7 +84,12 @@ from ...scoped_discovery import (
     filter_discovery_result,
     refusing_target,
 )
-from .adapter import DEFAULT_MAX_SSE_SUBSCRIBERS, _validate_arguments
+from .adapter import (
+    DEFAULT_MAX_SSE_SUBSCRIBERS,
+    RequestValidationError,
+    _validate_arguments,
+    _validate_deferred_arguments,
+)
 from .serialisation import encode_tool_result
 
 if TYPE_CHECKING:
@@ -493,6 +498,16 @@ def _make_tool_handler(
         )
         if refusal is not None:
             return refusal
+
+        try:
+            arguments = _validate_deferred_arguments(
+                current,
+                arguments,
+                registry=route_table.registry,
+                pattern_matcher=matcher,
+            )
+        except RequestValidationError as exc:
+            return _error(exc.status_code, exc.detail)
 
         try:
             result = await _execute_and_record(

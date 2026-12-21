@@ -21,7 +21,11 @@ from typing import TYPE_CHECKING, Any, Literal
 from toolregistry.tool import Tool as _Tool
 
 from ..._vendor.structlog import get_logger
-from ...argument_validation import ArgumentValidationError, validate_arguments
+from ...argument_validation import (
+    ArgumentValidationError,
+    validate_arguments,
+    validate_deferred_arguments,
+)
 from ...isolation import (
     BUSY_ERROR_CODE,
     ClientBusyTimeout,
@@ -371,8 +375,9 @@ async def _execute_tool(
         # Shared validation handles model-backed coercion and stripping, proxy
         # JSON Schema checks, and the deferred target's arguments.  Pre-coerce
         # string booleans because MCP clients send every value as a string.
-        arguments = validate_arguments(
-            route, arguments, pre_coerce_bools=True, registry=registry
+        arguments = validate_arguments(route, arguments, pre_coerce_bools=True)
+        arguments = validate_deferred_arguments(
+            route, arguments, registry=registry, pre_coerce_bools=True
         )
     else:
         # Session-injected tools skip validate_parameters because _session

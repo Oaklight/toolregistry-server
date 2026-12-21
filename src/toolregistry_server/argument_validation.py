@@ -7,9 +7,12 @@ handler runs, and the rules are the same for both protocols:
   arguments get the tool's coercion and unknown-key filtering;
 * proxy tools (MCP / OpenAPI / LangChain, which have no ``parameters_model``)
   are checked against their JSON Schema;
-* a route parameter override is authoritative for the served schema;
-* a ``call_deferred`` call also validates the arguments it forwards to its
-  deferred target, because core runs that target below the route.
+* a route parameter override is authoritative for the served schema.
+
+A ``call_deferred`` call also validates the arguments it forwards to its
+deferred target, but only after the caller has been authorized for that
+target: :func:`validate_deferred_arguments` is a separate step so an
+out-of-scope or disabled target never discloses its schema.
 
 This module raises :class:`ArgumentValidationError` with a JSON-ready
 ``details`` list.  Each adapter maps it to its own wire shape: a 422
@@ -24,11 +27,7 @@ from toolregistry import ValidationError
 
 from ._vendor.jsonschema import SchemaValidationError, schema_validate
 from .regex_guard import PatternMatcher
-from .route_table import (
-    RouteEntry,
-    _allows_additional_properties,
-    normalize_parameters_schema,
-)
+from .route_table import RouteEntry, _allows_additional_properties
 from .scoped_discovery import CALL_DEFERRED_TOOL_NAME, TARGET_ARGUMENT, find_tool
 
 #: Framework-injected field that clients may echo back; never a tool argument.
@@ -67,6 +66,24 @@ class ArgumentValidationError(Exception):
         super().__init__(text)
 
 
+def _client_safe_message(err: Any) -> str:
+    """Return a validation message that is safe to show to a client.
+
+    ``FieldValidator`` and model validators run tool-author code, and the
+    core validator interpolates the raised exception and the input value
+    into their messages.  Replace those with a stable field-level message so
+    the text cannot carry internal detail; the caller still learns which
+    field failed.
+    """
+    message = getattr(err, "message", None) or str(err)
+    if message.startswith("Validator '") or message.startswith(
+        "Model validator failed"
+    ):
+        path = getattr(err, "path", "") or "$"
+        return f"Invalid value at '{path}'"
+    return message
+
+
 def validation_details(exc: Exception) -> list[dict[str, Any]]:
     """Render a validation error as the 422 ``{"detail": [...]}`` envelope."""
     details: list[dict[str, Any]] = []
@@ -76,7 +93,7 @@ def validation_details(exc: Exception) -> list[dict[str, Any]]:
         details.append(
             {
                 "loc": loc,
-                "msg": getattr(err, "message", str(err)),
+                "msg": _client_safe_message(err),
                 "type": getattr(err, "validator", None) or "value_error",
             }
         )
@@ -281,107 +298,27 @@ def _validate_proxy_arguments(
 
     # ``additionalProperties`` is a JSON Schema, not a boolean: ``{}`` and
     # other non-``False`` values permit extras.  Only an explicit ``False``
-    # or an absent keyword forbids them.
-    if not _allows_additional_properties(served_schema):
-        declared = set((served_schema.get("properties") or {}).keys())
+    # or an absent keyword forbids them.  When no properties are declared,
+    # or patterns cover keys, keep the payload: there is no safe declared
+    # set to filter against.
+    declared = set((served_schema.get("properties") or {}).keys())
+    if (
+        declared
+        and "patternProperties" not in served_schema
+        and not _allows_additional_properties(served_schema)
+    ):
         payload = {k: v for k, v in payload.items() if k in declared}
     return payload
 
 
-def _validate_deferred_target(
-    route: RouteEntry,
-    arguments: dict[str, Any],
-    registry: Any | None,
-) -> dict[str, Any]:
-    """Validate the arguments a ``call_deferred`` call forwards to its target.
-
-    Core's ``call_deferred`` invokes the target with ``_invoke_raw`` below
-    the route, so without this check a target argument error only surfaces
-    as a generic execution failure.  A missing or non-deferred target is
-    left to core, which owns those error messages.
-    """
-    if getattr(route, "tool_name", None) != CALL_DEFERRED_TOOL_NAME:
-        return arguments
-    target_name = arguments.get(TARGET_ARGUMENT)
-    if not isinstance(target_name, str) or not target_name:
-        return arguments
-    if registry is None:
-        table = getattr(route, "_table_ref", None)
-        registry = getattr(table, "registry", None)
-    if registry is None:
-        return arguments
-    target = find_tool(registry, target_name)
-    if target is None:
-        return arguments
-    metadata = getattr(target, "metadata", None)
-    if not getattr(metadata, "defer", False):
-        return arguments
-
-    target_arguments = {
-        key: value for key, value in arguments.items() if key != TARGET_ARGUMENT
-    }
-    name = str(getattr(target, "name", target_name))
-    if getattr(target, "parameters_model", None) is not None:
-        try:
-            target.validate_parameters(target_arguments)
-        except ValidationError as exc:
-            raise ArgumentValidationError(
-                validation_details(exc), tool_name=name
-            ) from exc
-    else:
-        schema = normalize_parameters_schema(getattr(target, "parameters", None))
-        try:
-            schema_validate(target_arguments, _without_spec_regex(schema))
-        except SchemaValidationError as exc:
-            raise ArgumentValidationError(
-                validation_details(exc), tool_name=name
-            ) from exc
-    return arguments
-
-
-def validate_arguments(
+def _validate_route_arguments(
     route: RouteEntry,
     raw: Any,
     *,
-    pre_coerce_bools: bool = False,
-    pattern_matcher: PatternMatcher | None = None,
-    registry: Any | None = None,
+    pre_coerce_bools: bool,
+    pattern_matcher: PatternMatcher | None,
 ) -> dict[str, Any]:
-    """Validate call arguments and return the values for the handler.
-
-    Signature-derived tools go through ``Tool.validate_parameters`` so the
-    arguments get the same coercion and unknown-key filtering the tool
-    applies when called directly.  Proxy tools (MCP / OpenAPI / LangChain,
-    which have no ``parameters_model``) are checked against their own JSON
-    Schema.  A ``call_deferred`` call also validates the arguments it
-    forwards to its deferred target.
-
-    When a parameter override is active, the served schema is authoritative:
-    a key it does not declare is rejected before the model runs, and a key
-    the model then drops is rejected too.  Without an override the model
-    keeps its historical filtering behavior.
-
-    Args:
-        route: The route being called.
-        raw: The decoded arguments from the client.  Tool arguments are
-            named, so anything other than a JSON object is rejected.
-        pre_coerce_bools: Coerce recognized boolean strings to ``bool``
-            before validation (MCP clients send all values as strings).
-        pattern_matcher: Optional bounded matcher, built once per request.
-            When given, spec-supplied ``pattern`` / ``patternProperties``
-            are enforced under its bounds; when absent they are stripped
-            from the validation copy instead.
-        registry: Live ``ToolRegistry`` used to resolve a ``call_deferred``
-            target.  Falls back to the route table's registry when omitted.
-
-    Returns:
-        Arguments to pass to the handler.
-
-    Raises:
-        ArgumentValidationError: When the arguments fail validation.
-        TimeoutError: When a spec-supplied regex exceeds the matcher bounds.
-        SpecPatternError: When a spec-supplied regex does not compile.
-    """
+    """Apply the validation rules for *route* to *raw* arguments."""
     if not isinstance(raw, dict):
         # The endpoints accept ``Annotated[Any, Body()]``, so FastAPI no
         # longer constrains the body to an object. Reject scalars, arrays
@@ -407,19 +344,139 @@ def validate_arguments(
     tool = route.tool
     tool_name = route.tool_name
     if getattr(tool, "parameters_model", None) is not None:
-        validated = _validate_model_arguments(
+        return _validate_model_arguments(
             tool,
             payload,
             served_schema=served_schema,
             override_active=override_active,
             tool_name=tool_name,
         )
-    else:
-        validated = _validate_proxy_arguments(
-            payload,
-            served_schema=served_schema,
-            override_active=override_active,
-            pattern_matcher=pattern_matcher,
-            tool_name=tool_name,
-        )
-    return _validate_deferred_target(route, validated, registry)
+    return _validate_proxy_arguments(
+        payload,
+        served_schema=served_schema,
+        override_active=override_active,
+        pattern_matcher=pattern_matcher,
+        tool_name=tool_name,
+    )
+
+
+def validate_arguments(
+    route: RouteEntry,
+    raw: Any,
+    *,
+    pre_coerce_bools: bool = False,
+    pattern_matcher: PatternMatcher | None = None,
+) -> dict[str, Any]:
+    """Validate call arguments and return the values for the handler.
+
+    Signature-derived tools go through ``Tool.validate_parameters`` so the
+    arguments get the same coercion and unknown-key filtering the tool
+    applies when called directly.  Proxy tools (MCP / OpenAPI / LangChain,
+    which have no ``parameters_model``) are checked against their own JSON
+    Schema.
+
+    When a parameter override is active, the served schema is authoritative:
+    a key it does not declare is rejected before the model runs, and a key
+    the model then drops is rejected too.  Without an override the model
+    keeps its historical filtering behavior.
+
+    Read-only: never accesses ``RouteTable`` or the registry, so it may run
+    in a worker thread.  A ``call_deferred`` target is validated separately
+    by :func:`validate_deferred_arguments` after authorization.
+
+    Args:
+        route: The route being called.
+        raw: The decoded arguments from the client.  Tool arguments are
+            named, so anything other than a JSON object is rejected.
+        pre_coerce_bools: Coerce recognized boolean strings to ``bool``
+            before validation (MCP clients send all values as strings).
+        pattern_matcher: Optional bounded matcher, built once per request.
+            When given, spec-supplied ``pattern`` / ``patternProperties``
+            are enforced under its bounds; when absent they are stripped
+            from the validation copy instead.
+
+    Returns:
+        Arguments to pass to the handler.
+
+    Raises:
+        ArgumentValidationError: When the arguments fail validation.
+        TimeoutError: When a spec-supplied regex exceeds the matcher bounds.
+        SpecPatternError: When a spec-supplied regex does not compile.
+    """
+    return _validate_route_arguments(
+        route,
+        raw,
+        pre_coerce_bools=pre_coerce_bools,
+        pattern_matcher=pattern_matcher,
+    )
+
+
+def validate_deferred_arguments(
+    route: RouteEntry,
+    arguments: dict[str, Any],
+    *,
+    registry: Any | None = None,
+    pre_coerce_bools: bool = False,
+    pattern_matcher: PatternMatcher | None = None,
+) -> dict[str, Any]:
+    """Validate the arguments a ``call_deferred`` call forwards to its target.
+
+    Call this after the caller has been authorized for the target.  The
+    target's own route is used, so parameter overrides, proxy JSON Schema
+    checks and the bounded regex matcher match a direct call to that tool.
+    A missing, non-deferred or disabled target is left to core, which owns
+    those error messages.
+
+    Reads the live route table and registry, so it must run on the request
+    loop rather than in a worker thread.
+
+    Args:
+        route: The ``call_deferred`` route being called.
+        arguments: The validated outer arguments.
+        registry: Live ``ToolRegistry`` used to resolve the target.  Falls
+            back to the route table's registry when omitted.
+        pre_coerce_bools: Coerce recognized boolean strings to ``bool``
+            before validating the target's arguments.
+        pattern_matcher: Optional bounded matcher for a proxy target.
+
+    Returns:
+        Arguments to pass to the handler, with the target's arguments
+        validated and coerced.
+
+    Raises:
+        ArgumentValidationError: When the target's arguments fail validation.
+        TimeoutError: When a spec-supplied regex exceeds the matcher bounds.
+        SpecPatternError: When a spec-supplied regex does not compile.
+    """
+    if getattr(route, "tool_name", None) != CALL_DEFERRED_TOOL_NAME:
+        return arguments
+    if not isinstance(arguments, dict):
+        return arguments
+    target_name = arguments.get(TARGET_ARGUMENT)
+    if not isinstance(target_name, str) or not target_name:
+        return arguments
+    table = getattr(route, "_table_ref", None)
+    if registry is None and table is not None:
+        registry = getattr(table, "registry", None)
+    if registry is None:
+        return arguments
+    target = find_tool(registry, target_name)
+    if target is None:
+        return arguments
+    metadata = getattr(target, "metadata", None)
+    if not getattr(metadata, "defer", False):
+        return arguments
+    target_route = table.get_route(target.name) if table is not None else None
+    if target_route is None or not getattr(target_route, "enabled", True):
+        return arguments
+
+    target_arguments = {
+        key: value for key, value in arguments.items() if key != TARGET_ARGUMENT
+    }
+    validated = _validate_route_arguments(
+        target_route,
+        target_arguments,
+        pre_coerce_bools=pre_coerce_bools,
+        pattern_matcher=pattern_matcher,
+    )
+    return {TARGET_ARGUMENT: target_name, **validated}

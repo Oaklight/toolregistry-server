@@ -21,6 +21,7 @@ from toolregistry_server import RouteTable
 from toolregistry_server.adapters.openapi.adapter import (
     RequestValidationError,
     _validate_arguments,
+    _validate_deferred_arguments,
 )
 from toolregistry_server.adapters.openapi.server_app import create_httpserver_app
 
@@ -408,8 +409,6 @@ class TestValidateArguments:
         """call_deferred validates the target's arguments as a 422."""
         import dataclasses
 
-        from toolregistry import ToolRegistry
-
         registry = ToolRegistry(tool_discovery=True)
 
         def search(query: str) -> str:
@@ -424,15 +423,83 @@ class TestValidateArguments:
         registry.register(tool)
         table = RouteTable(registry)
         route = table.get_route("call_deferred")
+        outer = _validate_arguments(route, {"_target_tool": "search"})
 
         with pytest.raises(RequestValidationError) as excinfo:
-            _validate_arguments(route, {"_target_tool": "search"})
+            _validate_deferred_arguments(route, outer, registry=registry)
         assert excinfo.value.status_code == 422
         assert excinfo.value.detail[0]["loc"] == ["body", "query"]
         assert "Missing required field 'query'" in excinfo.value.detail[0]["msg"]
-        assert _validate_arguments(
-            route, {"_target_tool": "search", "query": "ok"}
+        assert _validate_deferred_arguments(
+            route,
+            {"_target_tool": "search", "query": "ok"},
+            registry=registry,
         ) == {"_target_tool": "search", "query": "ok"}
+
+    def test_deferred_target_uses_route_override(self):
+        """A deferred target's route override is authoritative for its args."""
+        import dataclasses
+
+        registry = ToolRegistry(tool_discovery=True)
+
+        def proxy(**kwargs):
+            """Proxy tool."""
+            return kwargs
+
+        tool = Tool(
+            name="proxy",
+            description="proxy tool",
+            parameters={
+                "type": "object",
+                "properties": {"q": {"type": "string"}},
+                "required": ["q"],
+            },
+            callable=proxy,
+        )
+        tool = dataclasses.replace(
+            tool,
+            metadata=dataclasses.replace(tool.metadata, defer=True),
+        )
+        registry.register(tool)
+        table = RouteTable(registry)
+        table.override_parameters(
+            "proxy", {"type": "object", "properties": {"q": {"type": "string"}}}
+        )
+        route = table.get_route("call_deferred")
+
+        assert _validate_deferred_arguments(
+            route, {"_target_tool": "proxy"}, registry=registry
+        ) == {"_target_tool": "proxy"}
+
+    def test_deferred_target_model_override_rejects_undeclared(self):
+        """A model target with an override rejects keys the override omits."""
+        import dataclasses
+
+        registry = ToolRegistry(tool_discovery=True)
+
+        def search(query: str) -> str:
+            """Search for items."""
+            return query
+
+        tool = Tool.from_function(search)
+        tool = dataclasses.replace(
+            tool,
+            metadata=dataclasses.replace(tool.metadata, defer=True),
+        )
+        registry.register(tool)
+        table = RouteTable(registry)
+        table.override_parameters(
+            "search", {"type": "object", "properties": {"query": {"type": "string"}}}
+        )
+        route = table.get_route("call_deferred")
+
+        with pytest.raises(RequestValidationError) as excinfo:
+            _validate_deferred_arguments(
+                route,
+                {"_target_tool": "search", "query": "ok", "extra": 1},
+                registry=registry,
+            )
+        assert excinfo.value.detail[0]["type"] == "extra_forbidden"
 
     @pytest.mark.parametrize("body", [[], "str", 123, None, True])
     def test_non_object_body_is_a_422(self, route_table, body):

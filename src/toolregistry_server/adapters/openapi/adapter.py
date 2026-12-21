@@ -12,10 +12,15 @@ The FastAPI assembly itself lives in
 extra.
 """
 
+from collections.abc import Callable
 from typing import Any
 
 from ..._vendor.structlog import get_logger
-from ...argument_validation import ArgumentValidationError, validate_arguments
+from ...argument_validation import (
+    ArgumentValidationError,
+    validate_arguments,
+    validate_deferred_arguments,
+)
 from ...regex_guard import PatternMatcher, SpecPatternError
 from ...route_table import RouteEntry
 
@@ -51,32 +56,24 @@ class RequestValidationError(Exception):
 # ---------------------------------------------------------------------------
 
 
-def _validate_arguments(
-    route: RouteEntry,
-    raw: Any,
-    *,
-    pattern_matcher: PatternMatcher | None = None,
+def _run_validation(
+    route: RouteEntry, operation: Callable[[], dict[str, Any]]
 ) -> dict[str, Any]:
-    """Validate a request body and return the arguments for the tool call.
-
-    Delegates the protocol-neutral rules to
-    :func:`toolregistry_server.argument_validation.validate_arguments` and
-    maps the result onto this backend's HTTP error shape.
+    """Run one validation step and map failures onto the HTTP error shape.
 
     Args:
-        route: The route being called.
-        raw: The decoded JSON request body.
-        pattern_matcher: Optional bounded matcher, built once per request.
+        route: The route whose validation is running.
+        operation: Callable that returns the validated arguments.
 
     Returns:
-        Arguments to pass to the handler.
+        The validated arguments.
 
     Raises:
         RequestValidationError: 422 when validation fails; 500 when a
             spec-supplied regex times out or does not compile.
     """
     try:
-        return validate_arguments(route, raw, pattern_matcher=pattern_matcher)
+        return operation()
     except ArgumentValidationError as exc:
         raise RequestValidationError(422, detail=exc.details) from exc
     except TimeoutError as exc:
@@ -102,6 +99,71 @@ def _validate_arguments(
             500,
             detail=f"Tool '{route.tool_name}' validation failed",
         ) from exc
+
+
+def _validate_arguments(
+    route: RouteEntry,
+    raw: Any,
+    *,
+    pattern_matcher: PatternMatcher | None = None,
+) -> dict[str, Any]:
+    """Validate a request body and return the arguments for the tool call.
+
+    Delegates the protocol-neutral rules to
+    :func:`toolregistry_server.argument_validation.validate_arguments` and
+    maps the result onto this backend's HTTP error shape.
+
+    Args:
+        route: The route being called.
+        raw: The decoded JSON request body.
+        pattern_matcher: Optional bounded matcher, built once per request.
+
+    Returns:
+        Arguments to pass to the handler.
+
+    Raises:
+        RequestValidationError: 422 when validation fails; 500 when a
+            spec-supplied regex times out or does not compile.
+    """
+    return _run_validation(
+        route,
+        lambda: validate_arguments(route, raw, pattern_matcher=pattern_matcher),
+    )
+
+
+def _validate_deferred_arguments(
+    route: RouteEntry,
+    arguments: dict[str, Any],
+    *,
+    registry: Any,
+    pattern_matcher: PatternMatcher | None = None,
+) -> dict[str, Any]:
+    """Validate a ``call_deferred`` target's arguments after authorization.
+
+    Runs on the request loop: it reads the live route table and registry.
+
+    Args:
+        route: The ``call_deferred`` route being called.
+        arguments: The validated outer arguments.
+        registry: The live ``ToolRegistry``.
+        pattern_matcher: Optional bounded matcher, built once per request.
+
+    Returns:
+        Arguments to pass to the handler, with target arguments validated.
+
+    Raises:
+        RequestValidationError: 422 when validation fails; 500 when a
+            spec-supplied regex times out or does not compile.
+    """
+    return _run_validation(
+        route,
+        lambda: validate_deferred_arguments(
+            route,
+            arguments,
+            registry=registry,
+            pattern_matcher=pattern_matcher,
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------

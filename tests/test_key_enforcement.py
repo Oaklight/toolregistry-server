@@ -787,6 +787,37 @@ def test_openapi_call_deferred_refuses_a_target_outside_the_scope(
     assert proxied.json()["detail"] == direct.json()["detail"]
 
 
+def test_openapi_call_deferred_checks_scope_before_target_validation(
+    scoped_discovery_table, store, resolver
+):
+    """An out-of-scope target is refused before its schema is validated."""
+    from toolregistry.tool import Tool, ToolMetadata
+
+    def secret(token: str) -> str:
+        """Return a secret."""
+        return token
+
+    tool = Tool.from_function(
+        secret, namespace="beta", metadata=ToolMetadata(defer=True)
+    )
+    scoped_discovery_table.registry.register(tool)
+    scoped_discovery_table.refresh_all()
+    created = store.create("alpha-bot", {"namespaces": ["alpha"]})
+    client = _fastapi_client(scoped_discovery_table, resolver)
+    headers = _bearer(created.secret)
+    _, deferred_path = _proxy_paths(scoped_discovery_table)
+
+    result = client.post(
+        deferred_path,
+        json={"_target_tool": "beta-secret"},
+        headers=headers,
+    )
+
+    assert result.status_code == 403
+    assert "not permitted for this credential" in result.json()["detail"]
+    assert "token" not in result.text
+
+
 def test_openapi_operator_keeps_the_proxy_tools(discovery_table, resolver):
     client = _fastapi_client(discovery_table, resolver)
 
@@ -959,6 +990,35 @@ def test_httpserver_call_deferred_refuses_a_target_outside_the_scope(
     assert proxied_status == 403
     assert direct_status == 403
     assert json.loads(proxied_body)["detail"] == json.loads(direct_body)["detail"]
+
+
+def test_httpserver_call_deferred_checks_scope_before_target_validation(
+    scoped_httpserver, scoped_discovery_table, store
+):
+    """An out-of-scope target is refused before its schema is validated."""
+    from toolregistry.tool import Tool, ToolMetadata
+
+    def secret(token: str) -> str:
+        """Return a secret."""
+        return token
+
+    tool = Tool.from_function(
+        secret, namespace="beta", metadata=ToolMetadata(defer=True)
+    )
+    scoped_discovery_table.registry.register(tool)
+    scoped_discovery_table.refresh_all()
+    url, _ = scoped_httpserver
+    created = store.create("alpha-bot", {"namespaces": ["alpha"]})
+    headers = _bearer(created.secret)
+    _, deferred_path = _proxy_paths(scoped_discovery_table)
+
+    status, _, body = _request(
+        url, deferred_path, {"_target_tool": "beta-secret"}, headers
+    )
+
+    assert status == 403
+    assert "not permitted for this credential" in json.loads(body)["detail"]
+    assert "token" not in body.decode()
 
 
 def test_httpserver_call_deferred_logs_the_refused_target(
