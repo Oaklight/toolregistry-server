@@ -12,7 +12,7 @@
 - **连通性状态与隧道页面**：`GatewayAdapter.connectivity_status()` 返回 `provider`、`status`、`origin` 与 `error`；隧道就绪时网关记录公开源，并监控隧道子进程，意外退出时把暴露标记为 `failed`、清空公开源并释放固定隧道租约。管理扩展提供只读路由 `GET /ext/gateway/connectivity`，面板新增 **隧道** 标签页显示同一条记录，不提供启停操作。
 - **反向隧道暴露**：`--connectivity reverse_tunnel`（以及 `reverse_tunnel` 提供者）在 `--reverse-listen HOST:PORT` 监听并把 TCP 连接转发到网关实际绑定端口，用于暴露已经转发到部署机的入站隧道。`--public-origin URL` 提供静态源，用于推导 `--server-url` 与 OAuth audience；配置键为 `listen_host`、`listen_port` 与 `public_origin`。绑定失败会导致启动失败；关闭时关闭监听器与所有转发连接。
 - **连通性审查加固**：Cloudflare 隧道令牌改为通过 `TUNNEL_TOKEN` 传给 `cloudflared` 而非命令行参数；启动输出匹配成功后停止入队；陈旧固定隧道租约在逐键咨询锁下回收；动态源提供者及启用回退的固定隧道不能与 OAuth 共用；quick 隧道源在运行期更新 `server_url`，主机名/IPv6 校验拒绝非法值。
-- **通过 SSH/SOCKS 跳板暴露 Cloudflare**：`cloudflare_quick` 与 `cloudflare_auth` 支持 `proxy`（`--cf-proxy`）使用已有 HTTP/SOCKS 代理，或 `ssh_jump`（`--cf-ssh-jump`，配合 `--cf-ssh-port`、`--cf-ssh-key`、`--cf-ssh-timeout`）启动 `ssh -N -T -o BatchMode=yes -D 127.0.0.1:<端口>` 作为本地 SOCKS5 代理。随后以 `socks5h://127.0.0.1:<端口>` 设置 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`、把 `NO_PROXY` 限制为回环地址来启动 `cloudflared`。两种选项互斥；SSH 进程随隧道停止，其退出会把暴露标记为失败；auth 回退到 quick 时保留传输选项。
+- **通过 SSH/SOCKS 跳板暴露 Cloudflare**：`cloudflare_quick` 与 `cloudflare_auth` 支持 `proxy`（`--cf-proxy`）使用已有 HTTP/SOCKS 代理，或 `ssh_jump`（`--cf-ssh-jump`，配合 `--cf-ssh-port`、`--cf-ssh-key`、`--cf-ssh-timeout`）启动 `ssh -N -T -o BatchMode=yes -D 127.0.0.1:<端口>` 作为本地 SOCKS5 代理。由于 `cloudflared` 连接边缘时忽略代理环境变量，其 quick 隧道申请也不支持代理，提供者会在本机启动 TCP 中继，通过该传输连接 `region1`/`region2.v2.argotunnel.com:7844`，用 `--edge` 传入中继地址，强制 `--protocol http2` 并添加 `--no-prechecks`；`cloudflare_quick` 通过同一传输申请隧道后以 `TUNNEL_TOKEN` 运行。两种选项互斥；中继与 SSH 进程随隧道停止，SSH 退出会把暴露标记为失败；auth 回退到 quick 时保留传输选项。
 - **在面板中为受保护的 MCP 来源授权**（#254，第 2 阶段）：`POST /ext/gateway/sources/<id>/authorize` 启动授权码 + PKCE 流程，只返回授权 URL；`GET /ext/gateway/oauth/callback` 完成流程、重试该来源，并返回经过转义、既不回显授权码也不回显令牌的 HTML 页面。来源页面会在带有 `reauth_required` 的来源上显示 **授权** 按钮。
 - **回调白名单**（#273）：`oauth.clients` 条目新增 `redirect_uris`，在开始与完成时都按精确匹配比对；列表为空时拒绝所有流程。
 - **后台重新校验在线 OAuth 来源**（#267）：每 300 秒为每个已应用、受 OAuth 保护的 MCP 来源重新解析请求头；确定性拒绝或探测会话收到的 HTTP 401/403 会将其标记为 `failed` 与 `reauth_required`，令牌轮换后会重新连接。
@@ -52,7 +52,7 @@
 
 ### 修复
 
-- **代理与 SSH 跳板传输使用 HTTP/2**：通过 `--cf-proxy` 或 `--cf-ssh-jump` 路由 `cloudflared` 时，提供者强制使用 `--protocol http2`；此前的 `auto` 尝试可能选择 UDP 上的 QUIC，从而绕过配置的代理。
+- **代理与 SSH 跳板传输真正经过代理**：`cloudflared` 连接 Cloudflare 边缘时不会使用 `HTTP_PROXY`/`ALL_PROXY`，其 quick 隧道申请也不支持代理，因此提供者现在会启动本地边缘中继，通过配置的 HTTP/SOCKS 代理（或 SSH SOCKS 转发）连接 Cloudflare 边缘，传入 `--edge`，强制使用 `--protocol http2`（此前的 `auto` 尝试可能选择 UDP 上的 QUIC），并通过同一传输申请 quick 隧道。`cloudflared` 仍通过环境变量 `TUNNEL_TOKEN` 接收令牌。
 - **优雅关闭释放连通性资源**：启用连通性暴露时，网关吸收 uvicorn 的 SIGTERM 重抛信号，从而在进程退出前终止隧道子进程并释放固定隧道租约，而不是留下陈旧租约。
 - **MCP 返回参数校验错误，而不是笼统的执行失败**（#291）：缺少参数或参数类型错误的调用现在返回 `isError` 工具结果，列出失败字段和校验器的原因；工具函数体抛出的异常仍隐藏为稳定的 `Tool '<name>' execution failed` 文案。没有校验模型的代理工具现在按其 JSON Schema 校验，与 OpenAPI 适配器一致；`call_deferred` 也会校验转发给延迟工具的参数（OpenAPI 将同样的失败返回为 422）。两个适配器共用参数校验模块，避免规则漂移。
 - **#278 审查引出的 OAuth 后续修复**：校验器的发现、JWKS 与内省拒绝重定向（3xx 不再能把已筛查的请求改指到另一台主机）；已存在的锁文件或 `.locks` 目录会被收紧为 `0600`/`0700`，符号链接的目录会被拒绝；授权请求遇到暂时性失败时返回 503；OAuth 回调始终返回 HTML（包括意外错误），其返回链接改为相对路径，因此在挂载前缀下也能用；diff 移除或更改来源时会关闭它打开的 MCP 连接；OAuth 参考文档补充了 DNS rebinding 与回调 URL 规范化的说明。

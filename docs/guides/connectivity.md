@@ -116,11 +116,20 @@ toolregistry-server gateway \
 ```
 
 SSH 模式会执行 `ssh -N -T -o BatchMode=yes -D 127.0.0.1:<空闲端口>`
-连接跳板主机，等待本地 SOCKS5 监听就绪，然后用
-`socks5h://127.0.0.1:<端口>` 设置 `HTTP_PROXY`、`HTTPS_PROXY` 与
-`ALL_PROXY`，并把 `NO_PROXY` 限制为回环地址后启动 `cloudflared`。SSH
-客户端必须免密认证（密钥或 agent），且跳板主机必须已在 `known_hosts`
-中受信任。`--cf-proxy` 与 `--cf-ssh-jump` 互斥。SSH 进程随隧道一起停止；
+连接跳板主机，并等待本地 SOCKS5 监听就绪。SSH 客户端必须免密认证（密钥
+或 agent），且跳板主机必须已在 `known_hosts` 中受信任。
+
+`cloudflared` 不会在连接 Cloudflare 边缘时使用 `HTTP_PROXY` 或
+`ALL_PROXY`，其 quick 隧道申请请求也会忽略代理设置。因此配置代理或 SSH
+跳板时，提供者会在本机启动 TCP 中继，通过该传输连接
+`region1.v2.argotunnel.com:7844` 与 `region2.v2.argotunnel.com:7844`，
+并用 `--edge` 把每个中继地址传给 `cloudflared`。同时强制使用
+`--protocol http2`（QUIC 使用 UDP，无法经过该传输）并添加
+`--no-prechecks`。`cloudflare_quick` 会先通过同一传输申请隧道，随后以
+令牌模式运行 `cloudflared`，令牌放在环境变量 `TUNNEL_TOKEN` 中；
+`cloudflare_auth` 也以同样方式传递给定的令牌。
+
+`--cf-proxy` 与 `--cf-ssh-jump` 互斥。中继与 SSH 进程随隧道一起停止；
 如果 `cloudflared` 或 SSH 进程退出，暴露状态会标记为 `failed`。
 
 ## 配置文件
@@ -148,8 +157,8 @@ connectivity:
 | `token_file` | `cloudflare_auth` | 保存隧道令牌的文件 |
 | `hostname` | `cloudflare_auth` | 路由到隧道的公开主机名 |
 | `coord_dir` | `cloudflare_auth` | 本地租约文件目录（默认：`$TOOLREGISTRY_COORD_DIR`，否则 `$TOOLREGISTRY_HOME/tunnels`，再否则用户状态目录） |
-| `proxy` | 两者 | cloudflared 使用的已有 HTTP/SOCKS 代理 URL（`http://`、`https://`、`socks5://`、`socks5h://`） |
-| `ssh_jump` | 两者 | 用于启动本地 SOCKS5 转发的 SSH 目标（`user@host`） |
+| `proxy` | 两者 | 本地边缘中继与 quick 隧道申请使用的已有 HTTP/SOCKS 代理 URL（`http://`、`https://`、`socks5://`、`socks5h://`） |
+| `ssh_jump` | 两者 | 用于为边缘中继启动本地 SOCKS5 转发的 SSH 目标（`user@host`） |
 | `ssh_port` | 两者 | SSH 跳板主机端口（默认 22；需配合 `ssh_jump`） |
 | `ssh_key` | 两者 | 作为 `-i` 传入的私钥文件（需配合 `ssh_jump`） |
 | `ssh_timeout` | 两者 | 等待 SSH SOCKS5 监听就绪的秒数（默认 15；需配合 `ssh_jump`） |
@@ -165,8 +174,8 @@ connectivity:
 4. 关闭时终止隧道子进程并释放租约。
 
 如果隧道进程无法启动，或超时前没有报告源，网关启动失败。Cloudflare
-启动先尝试 `--protocol auto`，再尝试 `--protocol http2`；遇到
-`429`/限流错误不会重试。
+启动先尝试 `--protocol auto`，再尝试 `--protocol http2`；使用代理或 SSH
+跳板传输时只尝试 `--protocol http2`；遇到 `429`/限流错误不会重试。
 
 ## 可观测性
 
