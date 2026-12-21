@@ -1,5 +1,5 @@
 {
-  "generated_by": "zerodep 2026.12.13",
+  "generated_by": "zerodep 2026.12.18",
   "lock_version": 1,
   "modules": {
     "dotenv": {
@@ -20,11 +20,11 @@
     },
     "jsonschema": {
       "files": {
-        "jsonschema.py": "b71345a9ff67c6ad5377c459edfb61512511750fca01ec1c655e7ec196c6fc9f"
+        "jsonschema.py": "e14723d92e87166c2cebed5ee4e6b58a39098aa34c0b897f308424b2ba0b0f87"
       },
       "requested": true,
-      "upstream_hash": "627564aeda9dd450e788ab73a2afe263ad14fcf81f650e2d9115a41e359f1b55",
-      "version": "0.4.4"
+      "upstream_hash": "3782712cfc132bc2c1fb13db749276356453f28d8a56316863ab047fb1909d31",
+      "version": "0.4.7"
     },
     "jwt": {
       "files": {
@@ -44,7 +44,7 @@
     }
   },
   "source": {
-    "ref": "4e731c6b0481b6a36e74ea8baeb0343d38a2b836",
+    "ref": "v2026.12.18",
     "repo": "Oaklight/zerodep"
   }
 }
