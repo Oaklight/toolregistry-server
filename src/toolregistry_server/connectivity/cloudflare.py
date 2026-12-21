@@ -220,7 +220,15 @@ def _normalise_hostname(raw: Any) -> str:
     host = host.lower()
     if not host:
         raise ValueError("cloudflare_auth requires a hostname (--cf-hostname)")
-    if "/" in host or any(character.isspace() for character in host):
+    labels = host.split(".")
+    if len(host) > 253 or any(
+        not label
+        or len(label) > 63
+        or label.startswith("-")
+        or label.endswith("-")
+        or re.fullmatch(r"[a-z0-9-]+", label) is None
+        for label in labels
+    ):
         raise ValueError(f"invalid cloudflare hostname: {raw!r}")
     return host
 
@@ -261,6 +269,13 @@ def _target_host(host: str) -> str:
     if text.startswith("[") and text.endswith("]"):
         return text[1:-1]
     return text
+
+
+def _format_host_port(host: str, port: int) -> str:
+    """Format *host* and *port* for an HTTP URL, bracketing IPv6 literals."""
+    if ":" in host and not host.startswith("["):
+        return f"[{host}]:{port}"
+    return f"{host}:{port}"
 
 
 def _spawn_process(
@@ -323,11 +338,16 @@ def _terminate_process(process: Any) -> None:
         process.wait(timeout=1.0)
 
 
-def _pump_stream(stream: Any, lines: queue.Queue[str | None]) -> None:
-    """Read *stream* line by line into *lines*, then signal EOF."""
+def _pump_stream(
+    stream: Any,
+    lines: queue.Queue[str | None],
+    stop: threading.Event,
+) -> None:
+    """Drain *stream*, queueing lines until *stop* is set, then signal EOF."""
     try:
         for raw in stream:
-            lines.put(str(raw))
+            if not stop.is_set():
+                lines.put(str(raw))
     except Exception:  # pragma: no cover - stream closed by teardown
         pass
     finally:
@@ -345,6 +365,47 @@ def _scan_chunk(chunk: str, pattern: re.Pattern[str]) -> tuple[str | None, str]:
         if match:
             return match.group(0).rstrip("/"), last_line
     return None, last_line
+
+
+def _await_match(
+    process: Any,
+    pattern: re.Pattern[str],
+    timeout: float,
+    provider_name: str,
+    lines: queue.Queue[str | None],
+    total: int,
+) -> str:
+    """Consume queued output until *pattern* matches or *process* fails."""
+    deadline = time.monotonic() + timeout
+    last_line = ""
+    finished = 0
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        if finished >= total:
+            if process.poll() is not None:
+                break
+            time.sleep(min(remaining, 0.05))
+            continue
+        try:
+            item = lines.get(timeout=min(remaining, 0.1))
+        except queue.Empty:
+            if process.poll() is not None and lines.empty():
+                break
+            continue
+        if item is None:
+            finished += 1
+            continue
+        match, last_line = _scan_chunk(item, pattern)
+        if match:
+            return match
+
+    code = process.poll()
+    detail = f": {last_line}" if last_line else ""
+    if code is not None:
+        raise ConnectivityError(
+            f"{provider_name} exited ({code}) before becoming reachable{detail}"
+        )
+    raise ConnectivityError(f"{provider_name} timed out after {timeout:g}s{detail}")
 
 
 def _wait_for_match(
@@ -379,42 +440,20 @@ def _wait_for_match(
         if stream is not None
     ]
     lines: queue.Queue[str | None] = queue.Queue()
+    stop = threading.Event()
     for stream in streams:
-        threading.Thread(target=_pump_stream, args=(stream, lines), daemon=True).start()
-
-    deadline = time.monotonic() + timeout
-    last_line = ""
-    finished = 0
-    total = len(streams)
-    while time.monotonic() < deadline:
-        remaining = deadline - time.monotonic()
-        if total == 0 or finished >= total:
-            if process.poll() is not None:
-                break
-            # Both streams closed while the process lives: no signal can
-            # arrive, but keep waiting until the deadline before timing out.
-            time.sleep(min(remaining, 0.05))
-            continue
-        try:
-            item = lines.get(timeout=min(remaining, 0.1))
-        except queue.Empty:
-            if process.poll() is not None and lines.empty():
-                break
-            continue
-        if item is None:
-            finished += 1
-            continue
-        match, last_line = _scan_chunk(item, pattern)
-        if match:
-            return match
-
-    code = process.poll()
-    detail = f": {last_line}" if last_line else ""
-    if code is not None:
-        raise ConnectivityError(
-            f"{provider_name} exited ({code}) before becoming reachable{detail}"
+        threading.Thread(
+            target=_pump_stream, args=(stream, lines, stop), daemon=True
+        ).start()
+    try:
+        return _await_match(
+            process, pattern, timeout, provider_name, lines, len(streams)
         )
-    raise ConnectivityError(f"{provider_name} timed out after {timeout:g}s{detail}")
+    finally:
+        # Keep the pump threads draining the pipes (so the child cannot block
+        # on a full pipe) but stop queueing output once the startup result is
+        # known.
+        stop.set()
 
 
 class _CloudflareBase(ConnectivityProvider):
@@ -620,13 +659,15 @@ class CloudflareQuickProvider(_CloudflareBase):
             An exposure whose ``origin`` is the assigned
             ``https://*.trycloudflare.com`` URL.
         """
+        self._ensure_validated()
         target = _target_host(host)
+        target_address = _format_host_port(target, port)
 
         def build_args(protocol: str) -> list[str]:
             return [
                 "tunnel",
                 "--url",
-                f"http://{target}:{port}",
+                f"http://{target_address}",
                 "--protocol",
                 protocol,
                 "--no-autoupdate",
@@ -736,15 +777,17 @@ class CloudflareAuthProvider(_CloudflareBase):
                 protocol,
                 "--no-autoupdate",
                 "run",
-                "--token",
-                self._token,
             ]
 
         transport: _Transport | None = None
         try:
             transport = self._prepare_transport()
+            child_env = (
+                dict(transport.env) if transport.env is not None else dict(os.environ)
+            )
+            child_env["TUNNEL_TOKEN"] = self._token
             process, _ = self._start_cloudflared(
-                build_args, _REGISTERED_RE, env=transport.env
+                build_args, _REGISTERED_RE, env=child_env
             )
         except BaseException:
             if transport is not None:

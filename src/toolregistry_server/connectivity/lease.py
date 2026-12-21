@@ -120,8 +120,46 @@ def _lease_record(key: str, owner: dict[str, Any], token: str) -> dict[str, Any]
     }
 
 
+@contextlib.contextmanager
+def _lease_lock(lock_path: Path):
+    """Hold an advisory lock around one key's claim/reclaim sequence.
+
+    The lock serialises stale-lease reclamation across processes so one
+    process cannot unlink another process's freshly written lease.
+    """
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            if os.fstat(descriptor).st_size == 0:
+                os.write(descriptor, b"\0")
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                os.lseek(descriptor, 0, os.SEEK_SET)
+                msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+        finally:
+            os.close(descriptor)
+
+
 def _claim_lease_path(path: Path, record: dict[str, Any]) -> None:
     """Create *path* exclusively, reclaiming a stale lease once.
+
+    The caller holds :func:`_lease_lock` for this key.
 
     Raises:
         ConnectivityConflictError: If a live owner holds ``path`` or a
@@ -220,7 +258,8 @@ class TunnelLease:
             for key in clean_keys:
                 path = _lease_path(base, key)
                 record = _lease_record(key, owner_values, token)
-                _claim_lease_path(path, record)
+                with _lease_lock(path.with_suffix(".lock")):
+                    _claim_lease_path(path, record)
                 acquired.append(path)
         except BaseException:
             for path in acquired:
