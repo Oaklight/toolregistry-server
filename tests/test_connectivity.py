@@ -451,6 +451,8 @@ class TestCloudflareJump:
         exposure = provider.start(host="127.0.0.1", port=9000)
 
         assert exposure.origin == "https://proxy.trycloudflare.com"
+        argv = seen["argv"]
+        assert argv[argv.index("--protocol") + 1] == "http2"
         env = seen["env"]
         assert env is not None
         for key in (
@@ -472,6 +474,7 @@ class TestCloudflareJump:
         seen: dict[str, Any] = {}
 
         def fake_spawn(argv, *, env=None):
+            seen["argv"] = argv
             seen["env"] = env
             return FakeProcess(["https://direct.trycloudflare.com"], exit_code=None)
 
@@ -481,6 +484,8 @@ class TestCloudflareJump:
         )
         exposure = provider.start(host="127.0.0.1", port=9000)
         assert seen["env"]["HTTPS_PROXY"] == "http://127.0.0.1:3128"
+        argv = seen["argv"]
+        assert argv[argv.index("--protocol") + 1] == "http2"
         exposure.stop()
 
     def test_socks_scheme_is_normalised(self):
@@ -560,6 +565,7 @@ class TestCloudflareJump:
         assert waited["provider_name"] == "cloudflare_quick"
         argv, env = cloud_calls[0]
         assert argv[1:3] == ["tunnel", "--url"]
+        assert argv[argv.index("--protocol") + 1] == "http2"
         assert env is not None
         assert env["HTTPS_PROXY"] == f"socks5h://127.0.0.1:{socks_port}"
         assert env["ALL_PROXY"] == f"socks5h://127.0.0.1:{socks_port}"
@@ -820,6 +826,7 @@ class TestCloudflareAuth:
         seen: dict[str, Any] = {}
 
         def fake_spawn(argv, *, env=None):
+            seen["argv"] = argv
             seen["env"] = env
             return process
 
@@ -829,6 +836,8 @@ class TestCloudflareAuth:
         exposure = provider.start(host="127.0.0.1", port=9000)
         assert seen["env"]["HTTPS_PROXY"] == "http://127.0.0.1:3128"
         assert seen["env"]["TUNNEL_TOKEN"] == config.options["token"]
+        argv = seen["argv"]
+        assert argv[argv.index("--protocol") + 1] == "http2"
         lease_dir = Path(config.options["coord_dir"])
         assert len(list(lease_dir.glob("*.json"))) == 2
         exposure.stop()
