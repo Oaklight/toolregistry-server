@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import signal
 import threading
 import time
 from collections.abc import Callable
@@ -72,6 +73,47 @@ logger = get_logger()
 
 #: Seconds between checks that a provider's tunnel child is still running.
 _CONNECTIVITY_POLL_INTERVAL = 0.25
+
+
+class _SigtermAbsorber:
+    """Absorb uvicorn's SIGTERM re-raise so exposure cleanup runs.
+
+    uvicorn restores the previous handler and re-raises a captured signal at
+    the end of ``serve()``.  With the default handler the process would die
+    before the gateway stops its connectivity exposure and releases leases.
+    """
+
+    def __init__(self) -> None:
+        self.requested = False
+        self._server: Any = None
+        self._previous: Any = None
+
+    @classmethod
+    def install(cls, enabled: bool) -> _SigtermAbsorber | None:
+        """Install the absorber when *enabled* and on the main thread."""
+        if not enabled or threading.current_thread() is not threading.main_thread():
+            return None
+        absorber = cls()
+        absorber._previous = signal.signal(signal.SIGTERM, absorber)
+        return absorber
+
+    def __call__(self, signum: int, frame: Any) -> None:
+        """Remember the request and stop the server if it is attached."""
+        self.requested = True
+        if self._server is not None:
+            self._server.should_exit = True
+
+    def attach(self, server: Any) -> None:
+        """Remember *server* and apply a signal that arrived earlier."""
+        self._server = server
+        if self.requested:
+            server.should_exit = True
+
+    def restore(self) -> None:
+        """Restore the handler that was installed before this one."""
+        if self._previous is not None:
+            signal.signal(signal.SIGTERM, self._previous)
+            self._previous = None
 
 
 def _instrumented_server(
@@ -1755,6 +1797,9 @@ class GatewayAdapter(Adapter):
             )
         else:
             server = uvicorn.Server(uvicorn.Config(self._asgi, **config))
+        sigterm = _SigtermAbsorber.install(self._connectivity_provider is not None)
+        if sigterm is not None:
+            sigterm.attach(server)
         try:
             await server.serve()
         except KeyboardInterrupt:
@@ -1762,10 +1807,18 @@ class GatewayAdapter(Adapter):
         except asyncio.CancelledError:
             logger.info("Gateway shutdown requested (CancelledError)")
         finally:
+            await self._finish_run(sigterm)
+
+    async def _finish_run(self, sigterm: _SigtermAbsorber | None) -> None:
+        """Stop exposure, close the gateway and restore the signal handler."""
+        try:
             self._stop_connectivity()
             # uvicorn closes the listener and the lifespan on its own graceful
             # path; this covers an interrupted serve(), where it may not.
             await self.shutdown()
+        finally:
+            if sigterm is not None:
+                sigterm.restore()
 
     @staticmethod
     def add_cli_arguments(parser: argparse.ArgumentParser) -> None:

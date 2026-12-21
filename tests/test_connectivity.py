@@ -1575,3 +1575,30 @@ class TestConnectivityStatus:
         }
         assert gateway.exposure is None
         assert list(coord_dir.glob("*.json")) == []
+
+
+class TestSigtermAbsorber:
+    """The gateway absorbs uvicorn's SIGTERM re-raise to finish cleanup."""
+
+    def test_install_is_skipped_when_disabled(self):
+        from toolregistry_server.gateway.app import _SigtermAbsorber
+
+        assert _SigtermAbsorber.install(False) is None
+
+    def test_absorbs_signal_and_restores_previous_handler(self):
+        import signal
+
+        from toolregistry_server.gateway.app import _SigtermAbsorber
+
+        before = signal.getsignal(signal.SIGTERM)
+        absorber = _SigtermAbsorber.install(True)
+        assert absorber is not None
+        try:
+            server = type("Server", (), {"should_exit": False})()
+            absorber.attach(server)
+            absorber(signal.SIGTERM, None)
+            assert absorber.requested is True
+            assert server.should_exit is True
+        finally:
+            absorber.restore()
+        assert signal.getsignal(signal.SIGTERM) == before
