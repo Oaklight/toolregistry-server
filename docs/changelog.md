@@ -8,6 +8,8 @@
 
 ### 变更
 
+- **内置 `jsonschema` 0.4.7**：内置校验器现在保留布尔 `$ref` 目标（`true`/`false`），并正确合并 `allOf`/`anyOf`/`oneOf` 中的布尔子 schema；无公开 API 变化。工具参数校验现在会拒绝此前被指向 `false` 的 `$ref` 放行的数据。
+
 - **管理相关导入适配移出 core**：`toolregistry_server.admin` 从顶层 `toolregistry` 包导入 `ExecutionLog`、`ExecutionLogEntry` 与 `ExecutionStatus`，并以回退方式读取 `warning_collector`（没有管理面板的 core 用 `toolregistry.execution_log`，0.21.0 用 `toolregistry.admin.execution_log`），因此 server 在 core 删除面板前后都能工作。测试只使用公开的 core 名称。
 - **core 版本下限提高到 `toolregistry>=0.21.0`**：现已位于本包的管理面板需要 `first_server_url` 与 `ToolMetadata.max_result_tokens`，0.20.1 没有它们。CI 现在只从 PyPI 安装 core，不再使用 Test PyPI 索引，因为那里有一个与正式版内容不同的 `0.21.0` 构建。
 - **`/api/logs` 比被它取代的 core 处理器更严格、信息更多**：`limit` 必须是 1 到 1000 的整数（0、超过 1000 或非数字返回 400）；`has_warnings` 必须是 `true` 或 `false`（其他值返回 400）；未知的 `status` 返回空列表，而不是返回全部。`/api/logs/stats` 不再报告 `total_added` 与 `max_entries`，改为报告 `by_key` 与 `by_outcome`，接受与表格相同的筛选条件，并按结果而不是状态统计被拒绝和繁忙的调用。日志条目新增 `principal`、`outcome` 与 ISO 格式的 `timestamp`。
