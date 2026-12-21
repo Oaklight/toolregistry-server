@@ -166,7 +166,7 @@ Consequence to confirm: `toolregistry.AdminServer` and friends disappear from th
 - `pyproject.toml:111` `[tool.setuptools.package-data] "toolregistry.admin"`: remove. No `MANIFEST.in` exists.
 - `pyproject.toml` ruff/ty/complexipy excludes and `vendor-dir = "src/toolregistry/_vendor"` stay (other vendored modules remain).
 - Server `pyproject.toml` now ships `toolregistry_server.admin` assets (`admin.html`, `css/*.css`, `js/*.js`, `js/*/*.js`); done here.
-- Server version floor: `toolregistry>=0.20.1`. The server works against released core 0.21.0 and core master. Agent Skills exist only on unreleased core master (tag v0.21.0 has no `toolregistry.skills` and no skills mixin), so the skills routes are gated: `GET /api/skills` answers 200 with an empty list and `available: false` (the Skills tab shows an explanatory empty state), and the per-skill routes answer 404. `tests/test_admin_skills.py` is skipped when the registry has no `skill_status`. Once core ships the public names, raise the floor and delete `_core_api.py` fallbacks.
+- Server version floor: `toolregistry>=0.21.0`. The admin panel needs `first_server_url` and `ToolMetadata.max_result_tokens`, which 0.20.1 lacks. Agent Skills need a core newer than 0.21.0; without them `/api/skills` returns an empty list with `available: false` and the per-skill routes return 404.
 
 ### Hub changes (not done; hub must not be edited from here)
 - `src/toolregistry_hub/server/app.py:43-50`: `registry.enable_admin(...)` keeps working through the shim as long as `toolregistry-server` is installed (it already is a hub dependency). Preferably call `toolregistry_server.admin.AdminServer` directly.
