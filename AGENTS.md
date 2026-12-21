@@ -96,6 +96,17 @@ review only when CI is fully green, and fill in
 `.github/pull_request_template.md`. The rules are in the "Pull Requests"
 section of `CONTRIBUTING.md`.
 
+### Core versions in CI
+
+CI installs `toolregistry` from PyPI only; it must not add the Test PyPI index.
+Test PyPI can hold a build with the same version number as a PyPI release but
+different contents (a `0.21.0` built before the release lacked
+`first_server_url`), and pip may pick it. The `test-core-master` job covers
+unreleased core by installing core's `master` from git. A core pre-release that
+must be tested on Test PyPI is published with a `.devN` version, and this
+package's dependency floor then carries `.dev0` (for example
+`toolregistry>=0.22.0.dev0`) until the final release is out.
+
 ## Documentation
 
 User-facing docs live on **orphan branches** (`docs_en`, `docs_zh`), mounted

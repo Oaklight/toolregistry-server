@@ -612,7 +612,7 @@ def _get_tool(request: Request, name: str) -> Response:
             "timeout": tool.metadata.timeout,
             "locality": tool.metadata.locality,
             "max_result_size": tool.metadata.max_result_size,
-            "max_result_tokens": tool.metadata.max_result_tokens,
+            "max_result_tokens": getattr(tool.metadata, "max_result_tokens", None),
             "tags": sorted(str(t) for t in tool.metadata.tags),
             "custom_tags": sorted(tool.metadata.custom_tags),
             "source": tool.metadata.source,
@@ -1935,7 +1935,8 @@ def _skills_unavailable(request: Request) -> Response | None:
 
 def _get_skills(request: Request) -> Response:
     """List discovered Agent Skills plus their configured roots."""
-    registry = _app(request).registry
+    # Skills exist only on newer core releases, so attribute access is dynamic.
+    registry: Any = _app(request).registry
     if not _skills_supported(registry):
         return _json_response(
             {
@@ -1972,7 +1973,8 @@ def _get_skill(request: Request, name: str) -> Response:
     """Return one skill's metadata, instructions, and resource list."""
     if (unavailable := _skills_unavailable(request)) is not None:
         return unavailable
-    registry = _app(request).registry
+    # Skills exist only on newer core releases, so attribute access is dynamic.
+    registry: Any = _app(request).registry
     decoded = urllib.parse.unquote(name)
     skill = registry.get_skill(decoded)
     if skill is None:
@@ -1992,7 +1994,8 @@ def _get_skill_resource(request: Request, name: str, resource: str) -> Response:
     """Read one text resource bundled with a skill."""
     if (unavailable := _skills_unavailable(request)) is not None:
         return unavailable
-    registry = _app(request).registry
+    # Skills exist only on newer core releases, so attribute access is dynamic.
+    registry: Any = _app(request).registry
     decoded_name = urllib.parse.unquote(name)
     decoded_path = urllib.parse.unquote(resource)
     raw_limit = (request.query_params.get("max_bytes") or ["65536"])[0]
@@ -2026,7 +2029,8 @@ def _activate_skill(request: Request, name: str) -> Response:
     """Return the activation prompt for one skill."""
     if (unavailable := _skills_unavailable(request)) is not None:
         return unavailable
-    registry = _app(request).registry
+    # Skills exist only on newer core releases, so attribute access is dynamic.
+    registry: Any = _app(request).registry
     decoded = urllib.parse.unquote(name)
     if registry.get_skill(decoded) is None:
         return _skill_not_found(decoded)

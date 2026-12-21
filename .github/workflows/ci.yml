@@ -47,7 +47,7 @@ jobs:
       - name: Install dependencies for ty
         run: |
           python -m pip install --upgrade pip
-          pip install --extra-index-url https://test.pypi.org/simple/ --prefer-binary -e ".[all,dev]"
+          pip install --prefer-binary -e ".[all,dev]"
 
       - name: Run pre-commit checks
         uses: pre-commit/action@v3.0.1
@@ -72,7 +72,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install --extra-index-url https://test.pypi.org/simple/ --prefer-binary -e ".[all,dev]"
+          pip install --prefer-binary -e ".[all,dev]"
 
       - name: Run tests
         run: pytest tests/ -v --tb=short
@@ -129,7 +129,7 @@ jobs:
       - name: Install dependencies with core master
         run: |
           python -m pip install --upgrade pip
-          pip install --extra-index-url https://test.pypi.org/simple/ --prefer-binary -e ".[all,dev]"
+          pip install --prefer-binary -e ".[all,dev]"
           pip install --force-reinstall --no-deps "toolregistry @ git+https://github.com/Oaklight/ToolRegistry@master"
           python -c "import importlib.metadata as m; print('toolregistry', m.version('toolregistry'))"
 
@@ -179,7 +179,7 @@ jobs:
       - name: Install dependencies with the regex extra
         run: |
           python -m pip install --upgrade pip
-          pip install --extra-index-url https://test.pypi.org/simple/ --prefer-binary -e ".[all,dev,regex]"
+          pip install --prefer-binary -e ".[all,dev,regex]"
           python -c "import regex; print('regex', regex.__version__)"
 
       - name: Run OpenAPI and regex-guard tests
