@@ -301,6 +301,14 @@ Logs 标签页读取注册表执行日志，并按 principal、结果、工具�
     由 `/ext/gateway/logs` 提供，并渲染在扩展自己的标签页中。该标签页补充而不是
     取代 core 页面；两者读取同一个内存日志。
 
+## 隧道页面
+
+**隧道** 页面显示网关的出站连通性暴露：提供者、状态（`disabled`、
+`stopped`、`starting`、`active`、`failed`）、公开源与最近错误。页面读取
+`GET /ext/gateway/connectivity`，且为只读——隧道在启动时通过
+`--connectivity`（或 `connectivity` 配置段）配置，面板不提供启停操作。见
+[连通性暴露](connectivity.md)。
+
 ## 安全说明
 
 - 面板及其扩展页面仅供运维使用。客户端密钥不会授予访问权限，扩展也不添加自己的

@@ -8,6 +8,10 @@
 
 ### 新增
 
+- **网关连通性暴露**：`toolregistry-server gateway`（以及 `local-hub`）接受 `--connectivity {none,cloudflare_quick,cloudflare_auth}`，配合 `--cf-token`/`--cf-token-file`、`--cf-hostname`、`--cloudflared-bin`、`--cf-timeout` 与 `--connectivity-fallback`，也支持 `connectivity` 配置段。隧道在 TCP 监听器绑定后启动，在关闭时停止；要求 ASGI 后端与认证。`cloudflare_quick` 从 `cloudflared tunnel --url` 的输出解析临时 `trycloudflare.com` URL；`cloudflare_auth` 执行 `cloudflared tunnel run --token`，按 hostname 与 tunnel id 持有本地租约，根据固定主机名推导 `--server-url`，动态 quick 提供者不能与 OAuth 同时使用。提供者通过 `ConnectivityProvider`/`register_provider` 注册，因此后续添加 Tailscale Funnel 与登录类提供者无需改动网关。见[连通性暴露](guides/connectivity.md)。
+- **连通性状态与隧道页面**：`GatewayAdapter.connectivity_status()` 返回 `provider`、`status`、`origin` 与 `error`；隧道就绪时网关记录公开源，并监控隧道子进程，意外退出时把暴露标记为 `failed`、清空公开源并释放固定隧道租约。管理扩展提供只读路由 `GET /ext/gateway/connectivity`，面板新增 **隧道** 标签页显示同一条记录，不提供启停操作。
+- **反向隧道暴露**：`--connectivity reverse_tunnel`（以及 `reverse_tunnel` 提供者）在 `--reverse-listen HOST:PORT` 监听并把 TCP 连接转发到网关实际绑定端口，用于暴露已经转发到部署机的入站隧道。`--public-origin URL` 提供静态源，用于推导 `--server-url` 与 OAuth audience；配置键为 `listen_host`、`listen_port` 与 `public_origin`。绑定失败会导致启动失败；关闭时关闭监听器与所有转发连接。
+- **通过 SSH/SOCKS 跳板暴露 Cloudflare**：`cloudflare_quick` 与 `cloudflare_auth` 支持 `proxy`（`--cf-proxy`）使用已有 HTTP/SOCKS 代理，或 `ssh_jump`（`--cf-ssh-jump`，配合 `--cf-ssh-port`、`--cf-ssh-key`、`--cf-ssh-timeout`）启动 `ssh -N -T -o BatchMode=yes -D 127.0.0.1:<端口>` 作为本地 SOCKS5 代理。随后以 `socks5h://127.0.0.1:<端口>` 设置 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`、把 `NO_PROXY` 限制为回环地址来启动 `cloudflared`。两种选项互斥；SSH 进程随隧道停止，其退出会把暴露标记为失败；auth 回退到 quick 时保留传输选项。
 - **在面板中为受保护的 MCP 来源授权**（#254，第 2 阶段）：`POST /ext/gateway/sources/<id>/authorize` 启动授权码 + PKCE 流程，只返回授权 URL；`GET /ext/gateway/oauth/callback` 完成流程、重试该来源，并返回经过转义、既不回显授权码也不回显令牌的 HTML 页面。来源页面会在带有 `reauth_required` 的来源上显示 **授权** 按钮。
 - **回调白名单**（#273）：`oauth.clients` 条目新增 `redirect_uris`，在开始与完成时都按精确匹配比对；列表为空时拒绝所有流程。
 - **后台重新校验在线 OAuth 来源**（#267）：每 300 秒为每个已应用、受 OAuth 保护的 MCP 来源重新解析请求头；确定性拒绝或探测会话收到的 HTTP 401/403 会将其标记为 `failed` 与 `reauth_required`，令牌轮换后会重新连接。

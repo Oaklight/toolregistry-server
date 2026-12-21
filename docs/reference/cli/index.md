@@ -200,6 +200,20 @@ toolregistry-server gateway [选项]
 | `--concurrency-timeout SECONDS` | `30` | 调用等待空位的上限，超时返回 `-32000` |
 | `--execution-log` / `--no-execution-log` | 配置 `--keys-db` 时开启 | 在注册表执行日志中记录每次工具调用。见[认证](../guides/authentication.md#执行日志) |
 | `--admin-allow-private-hosts` | `false` | 允许面板拉取解析到私有地址的来源 URL |
+| `--connectivity {none,cloudflare_quick,cloudflare_auth}` | `none` | 通过出站隧道暴露监听器。要求 ASGI 后端、TCP 监听与认证。见[连通性暴露指南](../../guides/connectivity.md) |
+| `--connectivity-fallback` / `--no-connectivity-fallback` | 关闭 | 固定隧道冲突时允许回退到 `cloudflare_quick` |
+| `--cf-token TOKEN` | - | `cloudflare_auth` 使用的 Cloudflare 隧道令牌；推荐改用 `--cf-token-file` |
+| `--cf-token-file PATH` | - | 从文件读取 Cloudflare 隧道令牌 |
+| `--cf-hostname HOST` | - | 路由到 `cloudflare_auth` 隧道的公开主机名 |
+| `--cloudflared-bin PATH` | 自动查找 | `cloudflared` 可执行文件或命令名 |
+| `--cf-timeout SECONDS` | quick `30` / auth `25` | 等待 cloudflared 报告 URL 或注册成功的秒数 |
+| `--reverse-listen HOST:PORT` | - | 已有入站隧道转发到的本地入口地址（`reverse_tunnel`）；网关把该地址转发到自身绑定端口 |
+| `--public-origin URL` | - | 已有隧道对应的公开源（`reverse_tunnel` 必需） |
+| `--cf-proxy URL` | - | 让 cloudflared 通过已有 HTTP/SOCKS 代理访问 Cloudflare（`http://`、`https://`、`socks5://`、`socks5h://`）；与 `--cf-ssh-jump` 互斥 |
+| `--cf-ssh-jump USER@HOST` | - | 对跳板主机执行 `ssh -N -D`，为 cloudflared 提供本地 SOCKS5 代理；要求密钥/agent 免密认证与 known_hosts |
+| `--cf-ssh-port PORT` | `22` | SSH 跳板主机端口 |
+| `--cf-ssh-key PATH` | - | 传给 ssh 的私钥文件（`-i`） |
+| `--cf-ssh-timeout SECONDS` | `15` | 等待 SSH SOCKS5 监听就绪的秒数 |
 | `--no-config-write` | `false` | 运行期前端变更不写回配置文件 |
 | `--max-body-size BYTES` | `1048576`（1 MiB） | OpenAPI 前端接受的最大请求体 |
 | `--regex-timeout SECONDS` | `0.05` | 来自 spec 的正则单次匹配上限 |
