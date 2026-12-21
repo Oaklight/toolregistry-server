@@ -18,7 +18,7 @@ refuses to expose an unauthenticated listener.
 | Provider | Public origin | Notes |
 |----------|---------------|-------|
 | `none` | - | Default; local listener only |
-| `cloudflare_quick` | Temporary `https://*.trycloudflare.com` | Uses `cloudflared tunnel --url`; the URL changes on every start. Cannot be combined with OAuth because the origin is not known until after binding |
+| `cloudflare_quick` | Temporary `https://*.trycloudflare.com` | Uses `cloudflared tunnel --url`; the URL changes on every start. Cannot be combined with OAuth because the origin is not known until after binding. A `cloudflare_auth` tunnel with `--connectivity-fallback` also cannot use OAuth, since a lease conflict could switch to the dynamic quick origin |
 | `cloudflare_auth` | Fixed `https://<hostname>` | Uses `cloudflared tunnel run --token`; the hostname route is configured in the Cloudflare dashboard. The origin is known before binding, so `--server-url` and OAuth audiences derive from it |
 | `reverse_tunnel` | Configured `public_origin` | Relays an existing inbound tunnel's local ingress port to the gateway's bound port; the external tunnel itself is managed outside this server |
 
