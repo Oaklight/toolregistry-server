@@ -128,6 +128,16 @@ nav:
       - 网关管理面板: guides/gateway-admin.md
       - 本地 Hub: guides/local-hub.md
       - 连通性暴露: guides/connectivity.md
+  - 管理面板:
+      - 概览: admin/index.md
+      - 配置: admin/configuration.md
+      - 执行日志: admin/execution-logging.md
+      - REST API: admin/rest-api.md
+      - Web UI 指南: admin/web-ui.md
+      - 扩展: admin/extensions.md
+      - 源持久化钩子: admin/source-hooks.md
+      - 安全考虑: admin/security.md
+      - 示例: admin/examples.md
   - 示例:
       - examples/index.md
   - 参考:
