@@ -617,6 +617,8 @@ class _CloudflareBase(ConnectivityProvider):
         def alive() -> bool:
             if process.poll() is not None:
                 return False
+            if relay is not None and not relay.is_alive():
+                return False
             return transport.is_alive()
 
         self.status(f"{self.name} tunnel ready at {origin}")
@@ -868,6 +870,8 @@ class CloudflareAuthProvider(_CloudflareBase):
 
         def alive() -> bool:
             if process.poll() is not None:
+                return False
+            if active_relay is not None and not active_relay.is_alive():
                 return False
             return active_transport.is_alive()
 

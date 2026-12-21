@@ -379,3 +379,161 @@ def test_provision_quick_tunnel_posts_through_transport(monkeypatch):
     assert seen["request"][1] == "/tunnel"
     assert seen["request"][3]["Content-Type"] == "application/json"
     assert seen["closed"] is True
+
+
+class _SilentTransport:
+    """A transport whose dial blocks until released, then connects to *port*."""
+
+    def __init__(self, port: int) -> None:
+        self.port = port
+        self.release = threading.Event()
+        self.dialed = 0
+
+    def dial(self, host: str, port: int, timeout: float = 15.0) -> socket.socket:
+        self.dialed += 1
+        self.release.wait(5)
+        return socket.create_connection(("127.0.0.1", self.port), timeout=timeout)
+
+
+def test_edge_relay_caps_concurrent_handlers(monkeypatch):
+    monkeypatch.setattr(transport_mod, "_MAX_RELAY_HANDLERS", 2)
+    echo = _EchoServer()
+    stub = _SilentTransport(echo.port)
+    relay = EdgeRelay(stub, connections=1)  # type: ignore[arg-type]
+    try:
+        host, port = relay.start()[0].rsplit(":", 1)
+        clients = [
+            socket.create_connection((host, int(port)), timeout=3) for _ in range(4)
+        ]
+        deadline = threading.Event()
+        deadline.wait(0.6)
+        # Two handlers dial the proxy; the other two connections are refused.
+        assert stub.dialed == 2
+        refused = 0
+        for sock in clients:
+            sock.settimeout(0.5)
+            try:
+                if sock.recv(1) == b"":
+                    refused += 1
+            except (TimeoutError, OSError):
+                pass
+        assert refused == 2
+        for sock in clients:
+            sock.close()
+    finally:
+        stub.release.set()
+        relay.stop()
+        echo.close()
+
+
+def test_edge_relay_stop_during_handshake_does_not_raise(monkeypatch):
+    errors: list[BaseException] = []
+    monkeypatch.setattr(
+        threading, "excepthook", lambda args: errors.append(args.exc_value)
+    )
+    echo = _EchoServer()
+    stub = _SilentTransport(echo.port)
+    relay = EdgeRelay(stub, connections=1)  # type: ignore[arg-type]
+    host, port = relay.start()[0].rsplit(":", 1)
+    client = socket.create_connection((host, int(port)), timeout=3)
+    threading.Event().wait(0.3)
+    relay.stop()
+    stub.release.set()
+    threading.Event().wait(0.3)
+    client.close()
+    echo.close()
+    assert errors == []
+    assert relay.is_alive() is False
+
+
+def test_edge_relay_keeps_other_direction_open_after_half_close():
+    # A server that answers only after the client has half-closed its side.
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = int(listener.getsockname()[1])
+
+    def serve() -> None:
+        conn, _ = listener.accept()
+        with conn:
+            data = b""
+            while True:
+                chunk = conn.recv(1024)
+                if not chunk:
+                    break
+                data += chunk
+            conn.sendall(b"got:" + data)
+
+    threading.Thread(target=serve, daemon=True).start()
+    relay = EdgeRelay(_StubTransport(port), connections=1)  # type: ignore[arg-type]
+    try:
+        host, rport = relay.start()[0].rsplit(":", 1)
+        with socket.create_connection((host, int(rport)), timeout=3) as sock:
+            sock.sendall(b"hello")
+            sock.shutdown(socket.SHUT_WR)
+            sock.settimeout(3)
+            reply = b""
+            while True:
+                chunk = sock.recv(1024)
+                if not chunk:
+                    break
+                reply += chunk
+        assert reply == b"got:hello"
+    finally:
+        relay.stop()
+        listener.close()
+
+
+def test_edge_relay_is_alive_tracks_listener_threads():
+    echo = _EchoServer()
+    relay = EdgeRelay(_StubTransport(echo.port), connections=2)  # type: ignore[arg-type]
+    try:
+        relay.start()
+        assert relay.is_alive() is True
+        relay._listeners[0].close()
+        relay._accept_threads[0].join(timeout=2)
+        assert relay.is_alive() is False
+    finally:
+        relay.stop()
+        echo.close()
+
+
+def test_http_connect_proxy_rejection_is_reported():
+    proxy = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    proxy.bind(("127.0.0.1", 0))
+    proxy.listen(1)
+    port = int(proxy.getsockname()[1])
+
+    def refuse() -> None:
+        conn, _ = proxy.accept()
+        with conn:
+            conn.recv(4096)
+            conn.sendall(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+
+    threading.Thread(target=refuse, daemon=True).start()
+    try:
+        with pytest.raises(OSError, match="407"):
+            TunnelTransport(
+                dialer=parse_proxy_endpoint(f"http://127.0.0.1:{port}")
+            ).dial("example.invalid", 7844, timeout=3)
+    finally:
+        proxy.close()
+
+
+def test_rate_limit_text_in_a_success_body_is_not_a_rate_limit():
+    body = json.dumps(
+        {
+            "success": True,
+            "note": "no rate limit applies",
+            "result": {
+                "id": "tid",
+                "hostname": "ok.trycloudflare.com",
+                "account_tag": "acct",
+                "secret": "c2VjcmV0",
+            },
+        }
+    ).encode()
+    _, origin = _parse_quick_response(200, body)
+    assert origin == "https://ok.trycloudflare.com"
+    with pytest.raises(ConnectivityError, match="429 rate limit"):
+        _parse_quick_response(503, b"rate limit exceeded")

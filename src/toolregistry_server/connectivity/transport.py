@@ -16,7 +16,7 @@ import contextlib
 import http.client
 import json
 import re
-import select
+import selectors
 import socket
 import ssl
 import threading
@@ -29,6 +29,8 @@ from .errors import ConnectivityError
 _EDGE_HOSTS = ("region1.v2.argotunnel.com", "region2.v2.argotunnel.com")
 _EDGE_PORT = 7844
 _EDGE_CONNECTIONS = 4
+_MAX_RELAY_HANDLERS = 32
+_RELAY_POLL_SECONDS = 0.5
 _QUICK_HOST = "api.trycloudflare.com"
 _QUICK_PORT = 443
 _QUICK_HOSTNAME_RE = re.compile(r"^[a-z0-9-]+\.trycloudflare\.com$", re.IGNORECASE)
@@ -257,6 +259,7 @@ class EdgeRelay:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._sockets: set[socket.socket] = set()
+        self._handlers = threading.BoundedSemaphore(_MAX_RELAY_HANDLERS)
         self.edge_addresses: list[str] = []
 
     def start(self) -> list[str]:
@@ -292,6 +295,12 @@ class EdgeRelay:
                 continue
             except OSError:
                 return
+            # A local flood must not create unbounded threads or dial the
+            # proxy without limit: past the cap the connection is refused.
+            if not self._handlers.acquire(blocking=False):
+                with contextlib.suppress(OSError):
+                    client.close()
+                continue
             threading.Thread(
                 target=self._handle, args=(client, target), daemon=True
             ).start()
@@ -306,13 +315,26 @@ class EdgeRelay:
                 if sock is not None:
                     self._sockets.discard(sock)
 
+    def is_alive(self) -> bool:
+        """Return whether the relay is running and every listener thread lives."""
+        return not self._stop.is_set() and all(
+            thread.is_alive() for thread in self._accept_threads
+        )
+
     def _handle(self, client: socket.socket, target: str) -> None:
         upstream: socket.socket | None = None
         try:
+            # Track the client first so stop() can close a connection that is
+            # still waiting on the proxy handshake.
+            self._track(client)
+            if self._stop.is_set():
+                return
             upstream = self._transport.dial(target, _EDGE_PORT)
-            self._track(client, upstream)
+            self._track(upstream)
+            if self._stop.is_set():
+                return
             self._relay(client, upstream)
-        except (OSError, ConnectivityError):
+        except (OSError, ValueError, ConnectivityError):
             pass
         finally:
             self._untrack(client, upstream)
@@ -320,15 +342,41 @@ class EdgeRelay:
                 if sock is not None:
                     with contextlib.suppress(OSError):
                         sock.close()
+            self._handlers.release()
+
+    @staticmethod
+    def _buffered(sock: socket.socket) -> bool:
+        """Return whether a TLS socket holds decrypted bytes the selector cannot see."""
+        pending = getattr(sock, "pending", None)
+        return bool(pending and pending())
 
     def _relay(self, client: socket.socket, upstream: socket.socket) -> None:
-        while not self._stop.is_set():
-            readable, _, _ = select.select([client, upstream], [], [], 0.5)
-            for source in readable:
-                data = source.recv(65536)
-                if not data:
-                    return
-                (upstream if source is client else client).sendall(data)
+        """Copy bytes both ways, closing one direction at a time on EOF."""
+        selector = selectors.DefaultSelector()
+        peers = {client: upstream, upstream: client}
+        open_sources = {client, upstream}
+        try:
+            for sock in peers:
+                selector.register(sock, selectors.EVENT_READ, data=sock)
+            while open_sources and not self._stop.is_set():
+                ready = [s for s in open_sources if self._buffered(s)]
+                if not ready:
+                    ready = [
+                        key.data
+                        for key, _ in selector.select(_RELAY_POLL_SECONDS)
+                        if key.data in open_sources
+                    ]
+                for source in ready:
+                    data = source.recv(65536)
+                    if not data:
+                        open_sources.discard(source)
+                        selector.unregister(source)
+                        with contextlib.suppress(OSError):
+                            peers[source].shutdown(socket.SHUT_WR)
+                        continue
+                    peers[source].sendall(data)
+        finally:
+            selector.close()
 
     def stop(self) -> None:
         """Stop listeners and close active relay connections."""
@@ -372,7 +420,7 @@ class _DialedHTTPSConnection(http.client.HTTPSConnection):
 
 def _parse_quick_response(status: int, body: bytes) -> tuple[str, str]:
     """Decode a quick-tunnel provisioning response into ``(token, origin)``."""
-    if status == 429 or b"rate limit" in body.lower():
+    if status == 429 or (not 200 <= status < 300 and b"rate limit" in body.lower()):
         raise ConnectivityError("cloudflare_quick provisioning failed: 429 rate limit")
     if not 200 <= status < 300:
         detail = body[:200].decode("utf-8", "replace")
