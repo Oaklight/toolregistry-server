@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, Literal
 
 from ..._vendor.structlog import get_logger
+from ...argument_validation import ArgumentValidationError
 
 if TYPE_CHECKING:
     from mcp.server.lowlevel import Server
@@ -99,15 +100,6 @@ def tool_execution_error_message(tool_name: str) -> str:
     return f"Tool '{tool_name}' execution failed"
 
 
-class ToolArgumentError(Exception):
-    """The caller's arguments do not match the tool's input schema.
-
-    Its message names only the failing fields and the schema validator's
-    reasons, so unlike an exception raised by the tool body it is safe to
-    return to the client, which needs it to correct the call.
-    """
-
-
 def _tool_error_result(tool_name: str, error: Exception) -> Any:
     """Return the client-visible result for a failed tool call.
 
@@ -125,7 +117,7 @@ def _tool_error_result(tool_name: str, error: Exception) -> Any:
     """
     from mcp.types import INTERNAL_ERROR, CallToolResult, TextContent
 
-    if isinstance(error, ToolArgumentError) or (
+    if isinstance(error, ArgumentValidationError) or (
         isinstance(error, McpErrorClass)
         and _get_mcp_error_code(error) != INTERNAL_ERROR
     ):

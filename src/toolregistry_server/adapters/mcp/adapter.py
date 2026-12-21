@@ -18,10 +18,10 @@ import weakref
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
-from toolregistry import ValidationError
 from toolregistry.tool import Tool as _Tool
 
 from ..._vendor.structlog import get_logger
+from ...argument_validation import ArgumentValidationError, validate_arguments
 from ...isolation import (
     BUSY_ERROR_CODE,
     ClientBusyTimeout,
@@ -328,84 +328,17 @@ def _result_to_mcp_content(result: Any) -> "list[MCPContentBlock]":
     return [TextContent(type="text", text=_serialize_result(result))]
 
 
-_BOOL_TRUE = {"true", "1", "yes"}
-_BOOL_FALSE = {"false", "0", "no"}
-
-
-def _pre_coerce_bools(
-    arguments: dict[str, Any], schema: dict[str, Any]
-) -> dict[str, Any]:
-    """Pre-coerce string values to booleans for bool-typed parameters.
-
-    MCP clients may send ``"true"``/``"false"`` strings for boolean
-    parameters.  ``Tool.validate_parameters`` handles int/float coercion
-    but not string-to-bool, so this step converts them before validation.
-
-    Only recognized boolean strings (true/false/1/0/yes/no) are coerced.
-    Unrecognized values are left as strings so that ``validate_parameters``
-    raises a proper validation error.
-
-    Args:
-        arguments: Raw arguments from the MCP client.
-        schema: The tool's JSON Schema.
-
-    Returns:
-        Arguments with recognized string booleans coerced to ``bool``.
-    """
-    properties = schema.get("properties", {})
-    result = dict(arguments)
-    for key, value in result.items():
-        if not isinstance(value, str):
-            continue
-        prop_schema = properties.get(key, {})
-        prop_type = prop_schema.get("type")
-        if isinstance(prop_type, list):
-            non_null = [t for t in prop_type if t != "null"]
-            prop_type = non_null[0] if non_null else None
-        if prop_type == "boolean":
-            lowered = value.lower()
-            if lowered in _BOOL_TRUE:
-                result[key] = True
-            elif lowered in _BOOL_FALSE:
-                result[key] = False
-            # else: leave as string for validate_parameters to reject
-    return result
-
-
-def _argument_error(tool_name: str, exc: Exception) -> Exception:
-    """Turn a schema validation failure into a client-visible error.
-
-    Only the validator's per-field messages are kept: they describe the
-    caller's own arguments against the published schema, so the client can
-    fix the call without seeing anything from inside the tool.
-
-    Args:
-        tool_name: Name of the tool whose arguments failed validation.
-        exc: The ``ValidationError`` raised by ``Tool.validate_parameters``.
-
-    Returns:
-        A ``ToolArgumentError`` naming the failing fields.
-    """
-    from ._compat import ToolArgumentError
-
-    messages = [
-        getattr(err, "message", None) or str(err)
-        for err in getattr(exc, "errors", None) or []
-    ]
-    reasons = "; ".join(messages) if messages else str(exc)
-    return ToolArgumentError(f"Invalid arguments for tool '{tool_name}': {reasons}")
-
-
 async def _execute_tool(
     route: Any,
     arguments: dict,
     session_ctx: SessionContext | None,
     session_mgr: "SessionManager",
+    registry: Any | None = None,
 ) -> Any:
     """Resolve the handler for a route and execute it with the given arguments.
 
     Handles session-scoped handler resolution, parameter validation/coercion
-    via ``Tool.validate_parameters``, optional session injection, and
+    via the shared argument validator, optional session injection, and
     async/sync dispatch.
 
     Args:
@@ -413,9 +346,13 @@ async def _execute_tool(
         arguments: The input arguments for the tool.
         session_ctx: The current session context, or None.
         session_mgr: The SessionManager for handler caching.
+        registry: Live registry used to resolve a ``call_deferred`` target.
 
     Returns:
         The raw result from the tool handler.
+
+    Raises:
+        ArgumentValidationError: When the arguments fail validation.
     """
     # Resolve handler (possibly session-scoped)
     handler = route.handler
@@ -431,13 +368,12 @@ async def _execute_tool(
     needs_session = session_ctx is not None and should_inject_session(handler)
 
     if isinstance(route.tool, _Tool) and not needs_session:
-        # Use the Tool's built-in validator for coercion + stripping.
-        # Pre-coerce string booleans that the core validator doesn't handle.
-        arguments = _pre_coerce_bools(arguments, route.tool.parameters)
-        try:
-            arguments = route.tool.validate_parameters(arguments)
-        except ValidationError as exc:
-            raise _argument_error(route.tool_name, exc) from exc
+        # Shared validation handles model-backed coercion and stripping, proxy
+        # JSON Schema checks, and the deferred target's arguments.  Pre-coerce
+        # string booleans because MCP clients send every value as a string.
+        arguments = validate_arguments(
+            route, arguments, pre_coerce_bools=True, registry=registry
+        )
     else:
         # Session-injected tools skip validate_parameters because _session
         # is a required schema field that MCP clients never send — validation
@@ -835,7 +771,6 @@ async def _mcp_call_tool(
 
     from ._compat import (
         McpErrorClass,
-        ToolArgumentError,
         _get_mcp_error_code,
         make_mcp_error,
         tool_execution_error_message,
@@ -875,14 +810,24 @@ async def _mcp_call_tool(
         if client_limiter is None:
             executed = True
             call_started = time.monotonic()
-            result = await _execute_tool(route, arguments, session_ctx, session_mgr)
+            result = await _execute_tool(
+                route,
+                arguments,
+                session_ctx,
+                session_mgr,
+                route_table.registry,
+            )
         else:
             try:
                 async with client_limiter.slot(principal):
                     executed = True
                     call_started = time.monotonic()
                     result = await _execute_tool(
-                        route, arguments, session_ctx, session_mgr
+                        route,
+                        arguments,
+                        session_ctx,
+                        session_mgr,
+                        route_table.registry,
                     )
             except ClientBusyTimeout as exc:
                 # ``_record_outcome`` below writes the row with
@@ -912,7 +857,7 @@ async def _mcp_call_tool(
         reason = str(exc)
         call_error = exc
         raise
-    except ToolArgumentError as exc:
+    except ArgumentValidationError as exc:
         # The caller's arguments failed the schema; the message holds only
         # field names and validator reasons, so it goes back to the client
         # as an ``isError`` result it can correct the call from.
