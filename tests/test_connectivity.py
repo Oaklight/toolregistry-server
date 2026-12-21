@@ -385,6 +385,28 @@ class TestCloudflareQuick:
         assert len(processes) == 2
         assert all(process.terminated for process in processes)
 
+    def test_ipv6_target_is_bracketed_in_url(self, tmp_path, monkeypatch):
+        commands: list[list[str]] = []
+
+        def fake_spawn(argv):
+            commands.append(argv)
+            return FakeProcess(["https://v6.trycloudflare.com"], exit_code=None)
+
+        monkeypatch.setattr(cloudflare, "_spawn_process", fake_spawn)
+        provider = create_provider(self._config(tmp_path))
+        exposure = provider.start(host="::1", port=8123)
+        url = commands[0][commands[0].index("--url") + 1]
+        assert url == "http://[::1]:8123"
+        exposure.stop()
+
+    def test_pump_stream_discards_output_after_stop(self):
+        lines: queue.Queue = queue.Queue()
+        stop = threading.Event()
+        stop.set()
+        cloudflare._pump_stream(iter(["a\n", "b\n"]), lines, stop)
+        assert lines.get_nowait() is None
+        assert lines.empty()
+
     def test_spawn_failure_is_wrapped(self, tmp_path, monkeypatch):
         def failing_spawn(argv):
             raise OSError("exec format error")
@@ -431,6 +453,23 @@ class TestCloudflareJump:
             assert env[key] == "socks5h://127.0.0.1:1080"
         assert env["NO_PROXY"] == "127.0.0.1,localhost,::1"
         assert env["no_proxy"] == "127.0.0.1,localhost,::1"
+        exposure.stop()
+
+    def test_direct_quick_construction_validates_before_transport(
+        self, tmp_path, monkeypatch
+    ):
+        seen: dict[str, Any] = {}
+
+        def fake_spawn(argv, *, env=None):
+            seen["env"] = env
+            return FakeProcess(["https://direct.trycloudflare.com"], exit_code=None)
+
+        monkeypatch.setattr(cloudflare, "_spawn_process", fake_spawn)
+        provider = cloudflare.CloudflareQuickProvider(
+            {"binary": _binary(tmp_path), "proxy": "http://127.0.0.1:3128"}
+        )
+        exposure = provider.start(host="127.0.0.1", port=9000)
+        assert seen["env"]["HTTPS_PROXY"] == "http://127.0.0.1:3128"
         exposure.stop()
 
     def test_socks_scheme_is_normalised(self):
@@ -645,18 +684,32 @@ class TestCloudflareAuth:
         with pytest.raises(ValueError, match="requires a hostname"):
             create_provider(self._config(tmp_path, hostname=""))
 
+    @pytest.mark.parametrize(
+        "hostname",
+        [
+            "evil.com?x=1",
+            "user@evil.com",
+            "a..b.example.com",
+            "-bad.example.com",
+            "bad_host.example.com",
+        ],
+    )
+    def test_invalid_hostnames_are_rejected(self, tmp_path, hostname):
+        with pytest.raises(ValueError, match="invalid cloudflare hostname"):
+            create_provider(self._config(tmp_path, hostname=hostname))
+
     def test_both_token_and_token_file_are_rejected(self, tmp_path):
         with pytest.raises(ValueError, match="only one"):
             create_provider(self._config(tmp_path, token_file=str(tmp_path / "token")))
 
     def test_start_registers_tunnel_and_holds_lease(self, tmp_path, monkeypatch):
-        commands: list[list[str]] = []
+        commands: list[tuple[list[str], dict[str, str] | None]] = []
         process = FakeProcess(
             ["Registered tunnel connection"], exit_code=None, pid=5555
         )
 
-        def fake_spawn(argv):
-            commands.append(argv)
+        def fake_spawn(argv, *, env=None):
+            commands.append((argv, env))
             return process
 
         monkeypatch.setattr(cloudflare, "_spawn_process", fake_spawn)
@@ -668,18 +721,18 @@ class TestCloudflareAuth:
         assert exposure.provider == "cloudflare_auth"
         assert exposure.origin == "https://tools.example.com"
         token = config.options["token"]
-        assert commands == [
-            [
-                _binary(tmp_path),
-                "tunnel",
-                "--protocol",
-                "auto",
-                "--no-autoupdate",
-                "run",
-                "--token",
-                token,
-            ]
+        argv, env = commands[0]
+        assert argv == [
+            _binary(tmp_path),
+            "tunnel",
+            "--protocol",
+            "auto",
+            "--no-autoupdate",
+            "run",
         ]
+        assert token not in argv
+        assert env is not None
+        assert env["TUNNEL_TOKEN"] == token
         lease_dir = Path(config.options["coord_dir"])
         lease_files = list(lease_dir.glob("*.json"))
         assert len(lease_files) == 2
@@ -764,6 +817,7 @@ class TestCloudflareAuth:
         provider = create_provider(config)
         exposure = provider.start(host="127.0.0.1", port=9000)
         assert seen["env"]["HTTPS_PROXY"] == "http://127.0.0.1:3128"
+        assert seen["env"]["TUNNEL_TOKEN"] == config.options["token"]
         lease_dir = Path(config.options["coord_dir"])
         assert len(list(lease_dir.glob("*.json"))) == 2
         exposure.stop()
@@ -975,6 +1029,36 @@ class TestTunnelLease:
         assert lease.keys == ()
         lease.release()
 
+    def test_concurrent_acquire_grants_one_owner(self, tmp_path):
+        barrier = threading.Barrier(2)
+        results: list[tuple[str, TunnelLease | None]] = []
+        guard = threading.Lock()
+
+        def worker() -> None:
+            barrier.wait()
+            try:
+                lease = TunnelLease.acquire(
+                    keys=["cf_auth:host:race.example.com"],
+                    owner={"provider": "cloudflare_auth", "pid": os.getpid()},
+                    directory=tmp_path,
+                )
+            except ConnectivityConflictError:
+                with guard:
+                    results.append(("conflict", None))
+            else:
+                with guard:
+                    results.append(("ok", lease))
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+        assert sorted(kind for kind, _ in results) == ["conflict", "ok"]
+        for kind, lease_obj in results:
+            if kind == "ok" and lease_obj is not None:
+                lease_obj.release()
+
     def test_live_owner_conflicts(self, tmp_path):
         first = TunnelLease.acquire(
             keys=["cf_auth:host:example.com"],
@@ -1020,6 +1104,26 @@ class TestGatewayConnectivity:
         from toolregistry_server.oauth.verifier import OAuthSettings
 
         config = ConnectivityConfig("cloudflare_quick", {"binary": _binary(tmp_path)})
+        oauth = OAuthSettings(
+            issuer="https://idp.example.com",
+            audience="https://tools.example.com/mcp",
+        )
+        with pytest.raises(ValueError, match="dynamic public URL"):
+            self._gateway(tmp_path, config, oauth=oauth)
+
+    def test_auth_fallback_with_oauth_is_rejected(self, tmp_path):
+        from toolregistry_server.oauth.verifier import OAuthSettings
+
+        config = ConnectivityConfig(
+            "cloudflare_auth",
+            {
+                "binary": _binary(tmp_path),
+                "token": _token(),
+                "hostname": "tools.example.com",
+                "coord_dir": str(tmp_path / "leases"),
+            },
+            fallback=True,
+        )
         oauth = OAuthSettings(
             issuer="https://idp.example.com",
             audience="https://tools.example.com/mcp",
@@ -1079,11 +1183,13 @@ class TestGatewayConnectivity:
                 "origin": "https://live.trycloudflare.com",
                 "error": None,
             }
+            assert gateway._server_url == "https://live.trycloudflare.com/mcp"
         finally:
             server.should_exit = True
             thread.join(timeout=30)
         assert process.terminated is True
         assert gateway.exposure is None
+        assert gateway._server_url is None
         assert gateway.connectivity_status() == {
             "provider": "cloudflare_quick",
             "status": "stopped",
@@ -1357,6 +1463,43 @@ class TestConnectivityStatus:
             f"expected {expected!r}"
         )
 
+    def test_fallback_updates_status_provider(self, tmp_path, monkeypatch):
+        coord_dir = tmp_path / "leases"
+        holder = TunnelLease.acquire(
+            keys=["cf_auth:host:tools.example.com"],
+            owner={"provider": "cloudflare_auth", "pid": os.getpid()},
+            directory=coord_dir,
+        )
+        monkeypatch.setattr(
+            cloudflare,
+            "_spawn_process",
+            lambda argv, *, env=None: FakeProcess(
+                ["https://fallback.trycloudflare.com"], exit_code=None
+            ),
+        )
+        config = ConnectivityConfig(
+            "cloudflare_auth",
+            {
+                "binary": _binary(tmp_path),
+                "token": _token(),
+                "hostname": "tools.example.com",
+                "timeout": 1.0,
+                "coord_dir": str(coord_dir),
+            },
+            fallback=True,
+        )
+        gateway = self._gateway(tmp_path, config)
+        try:
+            gateway._start_connectivity(("127.0.0.1", 9000))
+            status = gateway.connectivity_status()
+            assert status["provider"] == "cloudflare_quick"
+            assert status["status"] == "active"
+            assert status["origin"] == "https://fallback.trycloudflare.com"
+            assert gateway._server_url == "https://fallback.trycloudflare.com/mcp"
+        finally:
+            gateway._stop_connectivity()
+            holder.release()
+
     def test_disabled_when_not_configured(self):
         gateway = GatewayAdapter.create(_route_table(), tokens=["secret"])
         assert gateway.connectivity_status() == {
@@ -1395,7 +1538,9 @@ class TestConnectivityStatus:
 
     def test_child_exit_marks_failed_and_releases_lease(self, tmp_path, monkeypatch):
         process = FakeProcess(["Registered tunnel connection"], exit_code=None)
-        monkeypatch.setattr(cloudflare, "_spawn_process", lambda argv: process)
+        monkeypatch.setattr(
+            cloudflare, "_spawn_process", lambda argv, *, env=None: process
+        )
         coord_dir = tmp_path / "leases"
         config = ConnectivityConfig(
             "cloudflare_auth",

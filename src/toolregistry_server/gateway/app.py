@@ -991,16 +991,22 @@ class GatewayAdapter(Adapter):
         self._exposure: Any = None
         self._connectivity_lock = threading.RLock()
         self._connectivity_state = "disabled"
+        self._connectivity_provider_name = "none"
         self._connectivity_origin: str | None = None
         self._connectivity_error: str | None = None
+        self._server_url_source = "explicit" if self._server_url else None
         if connectivity is None or not connectivity.enabled:
             return
         from ..connectivity import create_provider
 
-        self._connectivity_provider = create_provider(
+        provider = create_provider(
             connectivity,
             on_status=lambda message: logger.info(message),
         )
+        if provider is None:  # pragma: no cover - enabled config has a provider
+            return
+        self._connectivity_provider = provider
+        self._connectivity_provider_name = provider.name
         self._connectivity_state = "stopped"
 
     def _apply_connectivity(self, oauth: Any | None) -> None:
@@ -1016,6 +1022,7 @@ class GatewayAdapter(Adapter):
         if origin and self._server_url is None:
             mcp = self._registry.get("mcp")
             self._server_url = f"{origin.rstrip('/')}{mcp.path}"
+            self._server_url_source = "connectivity"
 
     def _validate_connectivity(self, oauth: Any | None) -> None:
         """Reject connectivity settings this server cannot honour.
@@ -1043,17 +1050,22 @@ class GatewayAdapter(Adapter):
                 "--tokens, --keys-db or OAuth before exposing the gateway"
             )
         provider = self._connectivity_provider
-        if (
-            provider is not None
-            and provider.name == "cloudflare_quick"
-            and oauth is not None
-            and getattr(oauth, "issuer", None)
-        ):
-            raise ValueError(
-                "cloudflare_quick has a dynamic public URL and cannot be "
-                "combined with OAuth; configure cloudflare_auth with "
-                "--cf-hostname or remove OAuth"
+        oauth_enabled = oauth is not None and bool(getattr(oauth, "issuer", None))
+        if provider is not None and oauth_enabled:
+            config = self._connectivity_config
+            fallback = (
+                config is not None
+                and bool(getattr(config, "fallback", False))
+                and provider.fallback_provider is not None
             )
+            if provider.public_origin is None or fallback:
+                raise ValueError(
+                    "a dynamic public URL (cloudflare_quick, a provider "
+                    "without a fixed origin, or a fallback-enabled fixed "
+                    "tunnel) cannot be combined with OAuth; configure "
+                    "cloudflare_auth with --cf-hostname and disable "
+                    "fallback, or remove OAuth"
+                )
 
     def _build_openapi_app(self) -> Any:
         """Build the OpenAPI application for the configured backend."""
@@ -1499,9 +1511,8 @@ class GatewayAdapter(Adapter):
             start or stop control.
         """
         with self._connectivity_lock:
-            provider = self._connectivity_provider
             return {
-                "provider": provider.name if provider is not None else "none",
+                "provider": self._connectivity_provider_name,
                 "status": self._connectivity_state,
                 "origin": self._connectivity_origin,
                 "error": self._connectivity_error,
@@ -1546,13 +1557,21 @@ class GatewayAdapter(Adapter):
             with self._connectivity_lock:
                 self._connectivity_state = "failed"
                 self._connectivity_error = str(exc)
+                if self._server_url_source == "connectivity":
+                    self._server_url = None
+                    self._server_url_source = None
             logger.error(f"Connectivity exposure failed: {exc}")
             raise
         with self._connectivity_lock:
             self._exposure = exposure
+            self._connectivity_provider_name = exposure.provider
             self._connectivity_state = "active"
             self._connectivity_origin = exposure.origin
             self._connectivity_error = None
+            if self._server_url_source != "explicit":
+                mcp = self._registry.get("mcp")
+                self._server_url = f"{exposure.origin.rstrip('/')}{mcp.path}"
+                self._server_url_source = "connectivity"
         logger.info(
             f"Connectivity exposure ready: {exposure.origin} ({exposure.provider})"
         )
@@ -1590,6 +1609,9 @@ class GatewayAdapter(Adapter):
             self._connectivity_state = "failed"
             self._connectivity_origin = None
             self._connectivity_error = error
+            if self._server_url_source == "connectivity":
+                self._server_url = None
+                self._server_url_source = None
         logger.warning(f"Connectivity exposure stopped unexpectedly: {error}")
 
     def _stop_connectivity(self) -> None:
@@ -1600,6 +1622,9 @@ class GatewayAdapter(Adapter):
             if exposure is not None and self._connectivity_state == "active":
                 self._connectivity_state = "stopped"
                 self._connectivity_origin = None
+                if self._server_url_source == "connectivity":
+                    self._server_url = None
+                    self._server_url_source = None
         if exposure is None:
             return
         try:
