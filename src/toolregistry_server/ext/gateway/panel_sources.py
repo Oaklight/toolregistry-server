@@ -429,8 +429,9 @@ def _probe_openapi(source: Any, *, allow_private_hosts: bool) -> dict[str, Any]:
     import Python modules and run stdio commands.  The test mirrors that, so
     a local spec path reports the same result a restart would produce.
     """
-    from toolregistry._async_runtime import AsyncRuntime
     from toolregistry.integrations.openapi.utils import load_openapi_spec_async
+
+    from toolregistry_server.admin._core_api import AsyncRuntime
 
     spec = AsyncRuntime.run_sync(
         load_openapi_spec_async(
@@ -506,7 +507,7 @@ def _run_coroutine(coroutine: Any) -> Any:
     helper is used rather than :func:`asyncio.run` to keep one persistent
     loop, the same one MCP registration uses.
     """
-    from toolregistry._async_runtime import AsyncRuntime
+    from toolregistry_server.admin._core_api import AsyncRuntime
 
     return AsyncRuntime.run_sync(coroutine)
 

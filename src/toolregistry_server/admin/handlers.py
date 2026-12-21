@@ -1919,9 +1919,34 @@ def _skill_not_found(name: str) -> Response:
     return _error_response(404, "Not Found", f"Skill not found: {name}")
 
 
+def _skills_supported(registry: Any) -> bool:
+    """Whether the installed core ships Agent Skills (absent before 0.21)."""
+    return hasattr(registry, "skill_status")
+
+
+def _skills_unavailable(request: Request) -> Response | None:
+    """Return a 404 when the installed core has no skills support."""
+    if _skills_supported(_app(request).registry):
+        return None
+    return _error_response(
+        404, "Not Found", "Agent Skills need a toolregistry release that ships them"
+    )
+
+
 def _get_skills(request: Request) -> Response:
     """List discovered Agent Skills plus their configured roots."""
     registry = _app(request).registry
+    if not _skills_supported(registry):
+        return _json_response(
+            {
+                "skills": [],
+                "count": 0,
+                "roots": [],
+                "tools": [],
+                "errors": [],
+                "available": False,
+            }
+        )
     records = registry.skill_status()
     roots = [
         {
@@ -1938,12 +1963,15 @@ def _get_skills(request: Request) -> Response:
             "roots": roots,
             "tools": registry.skill_tools,
             "errors": registry.skill_discovery_errors(),
+            "available": True,
         }
     )
 
 
 def _get_skill(request: Request, name: str) -> Response:
     """Return one skill's metadata, instructions, and resource list."""
+    if (unavailable := _skills_unavailable(request)) is not None:
+        return unavailable
     registry = _app(request).registry
     decoded = urllib.parse.unquote(name)
     skill = registry.get_skill(decoded)
@@ -1962,6 +1990,8 @@ def _get_skill(request: Request, name: str) -> Response:
 
 def _get_skill_resource(request: Request, name: str, resource: str) -> Response:
     """Read one text resource bundled with a skill."""
+    if (unavailable := _skills_unavailable(request)) is not None:
+        return unavailable
     registry = _app(request).registry
     decoded_name = urllib.parse.unquote(name)
     decoded_path = urllib.parse.unquote(resource)
@@ -1994,6 +2024,8 @@ def _get_skill_resource(request: Request, name: str, resource: str) -> Response:
 
 def _activate_skill(request: Request, name: str) -> Response:
     """Return the activation prompt for one skill."""
+    if (unavailable := _skills_unavailable(request)) is not None:
+        return unavailable
     registry = _app(request).registry
     decoded = urllib.parse.unquote(name)
     if registry.get_skill(decoded) is None:

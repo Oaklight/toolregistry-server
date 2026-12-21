@@ -15,7 +15,7 @@ function logFilterParams() {
         key_label: value('log-key-label-filter'),
         since: when('log-since-filter'),
         until: when('log-until-filter'),
-        has_warnings: document.getElementById('log-warnings-filter').checked ? 'true' : undefined
+        has_warnings: value('log-warnings-filter')
     };
 }
 
@@ -34,25 +34,35 @@ async function refreshLogs() {
 async function refreshLogStats() {
     try {
         const data = await api.getLogStats(logFilterParams());
+        // Count by outcome: a denied call has status error, a busy one success.
+        const o = data.by_outcome || {};
         document.getElementById('log-stats-grid').innerHTML = `
             <div class="stat-card">
                 <div class="stat-value">${data.total_entries || 0}</div>
                 <div class="stat-label">${t('stat.totalEntries')}</div>
             </div>
             <div class="stat-card">
-                <div class="stat-value text-success">${data.by_status?.success || 0}</div>
+                <div class="stat-value text-success">${o.ok || 0}</div>
                 <div class="stat-label">${t('stat.successful')}</div>
             </div>
             <div class="stat-card">
-                <div class="stat-value text-error">${data.by_status?.error || 0}</div>
+                <div class="stat-value text-error">${o.error || 0}</div>
                 <div class="stat-label">${t('stat.errors')}</div>
             </div>
             <div class="stat-card">
-                <div class="stat-value" style="color: var(--text-secondary);">${data.by_status?.disabled || 0}</div>
+                <div class="stat-value">${o.denied || 0}</div>
+                <div class="stat-label">${t('stat.denied')}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value">${o.busy || 0}</div>
+                <div class="stat-label">${t('stat.busy')}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value">${o.disabled || 0}</div>
                 <div class="stat-label">${t('stat.rejected')}</div>
             </div>
             <div class="stat-card">
-                <div class="stat-value" style="color: var(--warning);">${data.by_status?.timeout || 0}</div>
+                <div class="stat-value">${o.timeout || 0}</div>
                 <div class="stat-label">${t('stat.timeouts')}</div>
             </div>
             <div class="stat-card">
@@ -81,7 +91,8 @@ function renderLogs(entries) {
     tbody.innerHTML = entries.map((entry, idx) => {
         const statusClass = entry.status === 'success' ? 'badge-success' :
                            entry.status === 'error' ? 'badge-error' : 'badge-warning';
-        const statusLabel = entry.status === 'disabled' ? t('log.rejected') :
+        const statusLabel = (entry.outcome === 'busy' || entry.outcome === 'denied') ? t('log.' + entry.outcome) :
+                            entry.status === 'disabled' ? t('log.rejected') :
                             entry.status === 'timeout' ? t('log.timeout') :
                             entry.status;
         const timestamp = new Date(entry.timestamp).toLocaleString();
@@ -97,7 +108,7 @@ function renderLogs(entries) {
                 <td><span class="expand-icon">${SVG_CHEVRON}</span></td>
                 <td class="text-muted">${timestamp}</td>
                 <td><span class="ident" style="font-weight: 500;">${escapeHtml(entry.tool_name)}</span></td>
-                <td class="text-muted">${escapeHtml((entry.principal && entry.principal.label) || '-')}</td>
+                <td class="text-muted">${escapeHtml((entry.principal && entry.principal.label) || '-')}${entry.principal && entry.principal.key_id ? ` <span class="ident" title="${t('log.keyId')}">${escapeHtml(entry.principal.key_id)}</span>` : ''}</td>
                 <td><span class="badge ${statusClass}">${statusLabel}</span>${warningBadge}</td>
                 <td class="text-muted">${duration}</td>
             </tr>

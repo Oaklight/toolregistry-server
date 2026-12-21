@@ -326,11 +326,14 @@ def summarise(entries: Sequence[Any]) -> dict[str, Any]:
     by_status: dict[str, int] = {}
     by_tool: dict[str, int] = {}
     by_key: dict[str, int] = {}
+    by_outcome: dict[str, int] = {}
     total_duration = 0.0
     for entry in entries:
         status = getattr(entry.status, "value", str(entry.status))
         by_status[status] = by_status.get(status, 0) + 1
         by_tool[entry.tool_name] = by_tool.get(entry.tool_name, 0) + 1
+        outcome = _entry_outcome(entry)
+        by_outcome[outcome] = by_outcome.get(outcome, 0) + 1
         label = principal_view(entry)["label"]
         by_key[label] = by_key.get(label, 0) + 1
         total_duration += entry.duration_ms
@@ -341,6 +344,7 @@ def summarise(entries: Sequence[Any]) -> dict[str, Any]:
         "total_entries": len(entries),
         "by_status": by_status,
         "by_tool": by_tool,
+        "by_outcome": by_outcome,
         "by_key": by_key,
         "avg_duration_ms": total_duration / len(entries) if entries else 0.0,
         "oldest_entry": oldest.isoformat() if oldest else None,
@@ -366,6 +370,7 @@ def entry_json(entry: Any) -> dict[str, Any]:
     data = dataclasses.asdict(entry)
     data["timestamp"] = entry.timestamp.isoformat()
     data["principal"] = principal_view(entry)
+    data["outcome"] = _entry_outcome(entry)
     return json.loads(json.dumps(data, cls=ToolResultJSONEncoder))
 
 

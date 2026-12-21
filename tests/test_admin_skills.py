@@ -14,6 +14,11 @@ from toolregistry import ToolRegistry
 
 from toolregistry_server.admin import AdminServer
 
+pytestmark = pytest.mark.skipif(
+    not hasattr(ToolRegistry(), "skill_status"),
+    reason="the installed toolregistry does not ship Agent Skills",
+)
+
 _SKILL_MD = """\
 ---
 name: {name}

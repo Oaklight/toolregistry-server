@@ -202,6 +202,7 @@ function declPayload(form) {
 }
 
 function declShowDialog(title, html) {
+    _detailRenderToken += 1;
     const titleEl = document.getElementById('detail-title');
     titleEl.textContent = title;
     titleEl.title = title;
@@ -357,7 +358,7 @@ function schemaSkeleton(schema) {
     return skeleton;
 }
 
-async function appendToolCallSection(toolName) {
+async function appendToolCallSection(toolName, token) {
     if (!(await gatewayAvailable())) return;
     let detail;
     try {
@@ -366,6 +367,8 @@ async function appendToolCallSection(toolName) {
     } catch (e) {
         return;
     }
+    // The dialog may have been closed or reused while the request ran.
+    if (token !== _detailRenderToken || document.getElementById('call-run')) return;
     const body = document.getElementById('detail-body');
     if (!body || !detail || !detail.input_schema) return;
     const dangerous = (detail.dangerous_tags || []);

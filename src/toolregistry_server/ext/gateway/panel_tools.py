@@ -346,7 +346,7 @@ def _invoke(view: ToolView, arguments: Mapping[str, Any]) -> Any:
 
 def _run_coroutine(coroutine: Any) -> Any:
     """Run *coroutine* on core's shared event loop."""
-    from toolregistry._async_runtime import AsyncRuntime
+    from toolregistry_server.admin._core_api import AsyncRuntime
 
     return AsyncRuntime.run_sync(coroutine)
 

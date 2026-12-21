@@ -1130,7 +1130,7 @@ class TestAdminUIAssets:
         source = _ui_source()
 
         assert 'value="timeout"' in source
-        assert "by_status?.timeout" in source
+        assert "o.timeout" in source
 
     def test_tool_filters_survive_refresh_with_a_clear_action(self) -> None:
         source = _ui_source()
