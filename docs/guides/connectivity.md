@@ -123,14 +123,25 @@ toolregistry-server gateway \
 ```
 
 The SSH mode runs `ssh -N -T -o BatchMode=yes -D 127.0.0.1:<free-port>` to
-the jump host, waits for the local SOCKS5 listener, and starts `cloudflared`
-with `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` set to
-`socks5h://127.0.0.1:<port>` and `NO_PROXY` limited to loopback. The SSH
-client must authenticate without a password prompt (key or agent) and the
-jump host must already be trusted in `known_hosts`. `--cf-proxy` and
-`--cf-ssh-jump` are mutually exclusive. The SSH process is stopped with the
-tunnel, and if either `cloudflared` or the SSH process exits the exposure is
-marked `failed`.
+the jump host and waits for the local SOCKS5 listener. The SSH client must
+authenticate without a password prompt (key or agent) and the jump host must
+already be trusted in `known_hosts`.
+
+`cloudflared` does not honour `HTTP_PROXY` or `ALL_PROXY` for its Cloudflare
+edge connections, and its quick-tunnel provisioning call ignores proxy
+settings too. With a proxy or SSH jump configured, the provider therefore
+starts loopback TCP relays that dial `region1.v2.argotunnel.com:7844` and
+`region2.v2.argotunnel.com:7844` through the transport, and passes each
+relay address to `cloudflared` with `--edge`. It also forces
+`--protocol http2` (QUIC uses UDP and cannot traverse the transport) and
+adds `--no-prechecks`. For `cloudflare_quick`, the tunnel is provisioned
+through the same transport first; `cloudflared` then runs in token mode with
+`TUNNEL_TOKEN` in its environment. For `cloudflare_auth`, the supplied token
+is passed the same way.
+
+`--cf-proxy` and `--cf-ssh-jump` are mutually exclusive. The relays and the
+SSH process are stopped with the tunnel, and if `cloudflared` or the SSH
+process exits the exposure is marked `failed`.
 
 ## Configuration file
 
@@ -159,8 +170,8 @@ list. Provider-specific options:
 | `token_file` | `cloudflare_auth` | File containing the tunnel token |
 | `hostname` | `cloudflare_auth` | Public hostname routed to the tunnel |
 | `coord_dir` | `cloudflare_auth` | Directory for local lease files (default: `$TOOLREGISTRY_COORD_DIR`, else `$TOOLREGISTRY_HOME/tunnels`, else a per-user state directory) |
-| `proxy` | both | Existing HTTP/SOCKS proxy URL (`http://`, `https://`, `socks5://`, `socks5h://`) for cloudflared |
-| `ssh_jump` | both | SSH destination (`user@host`) used to start a local SOCKS5 forward |
+| `proxy` | both | Existing HTTP/SOCKS proxy URL (`http://`, `https://`, `socks5://`, `socks5h://`) used by the local edge relays and quick-tunnel provisioning |
+| `ssh_jump` | both | SSH destination (`user@host`) used to start a local SOCKS5 forward for the edge relays |
 | `ssh_port` | both | SSH jump host port (default 22; requires `ssh_jump`) |
 | `ssh_key` | both | Private key file passed as `-i` (requires `ssh_jump`) |
 | `ssh_timeout` | both | Seconds to wait for the SSH SOCKS5 listener (default 15; requires `ssh_jump`) |
@@ -178,8 +189,8 @@ shutdown; a lease whose owner pid is gone is reclaimed on the next start.
 
 If the tunnel process cannot be started or reports no origin within the
 timeout, the gateway fails startup. Cloudflare start first tries
-`--protocol auto`, then `--protocol http2`; a `429`/rate-limit failure is not
-retried.
+`--protocol auto`, then `--protocol http2`; with a proxy or SSH jump transport
+only `--protocol http2` is tried; a `429`/rate-limit failure is not retried.
 
 ## Observability
 
