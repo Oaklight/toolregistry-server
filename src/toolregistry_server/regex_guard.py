@@ -6,7 +6,7 @@ process.  The server therefore never executes a spec-supplied pattern
 through ``re``.  When the optional ``regex`` package is installed, the
 OpenAPI adapters instead validate with a matcher that bounds every match
 and the whole request; without it, spec patterns are ignored (see
-``_without_spec_regex`` in the adapter).
+``_without_spec_regex`` in :mod:`toolregistry_server.argument_validation`).
 
 The hook is supplied to ``jsonschema.iter_errors`` / ``schema_validate`` as
 ``pattern_matcher(pattern, text)``, with ``re.search`` semantics.

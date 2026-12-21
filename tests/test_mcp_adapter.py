@@ -1459,6 +1459,98 @@ class TestParameterValidation:
         assert "/srv/secret" not in text
         assert "Invalid arguments" not in text
 
+    @pytest.mark.asyncio
+    async def test_proxy_tool_missing_arg_names_field(
+        self, mock_registry: MagicMock
+    ) -> None:
+        """A proxy tool's schema validation reaches the client like a model's."""
+
+        def proxy(**kwargs: Any) -> dict[str, Any]:
+            """Echo the received arguments."""
+            return kwargs
+
+        tool = Tool(
+            name="proxy",
+            description="proxy tool",
+            parameters={
+                "type": "object",
+                "properties": {"q": {"type": "string"}},
+                "required": ["q"],
+                "additionalProperties": False,
+            },
+            callable=proxy,
+        )
+        mock_registry._tools = {"proxy": tool}
+        server = route_table_to_mcp_server(RouteTable(mock_registry))
+        async with create_test_client(server) as client:
+            result = await client.call_tool("proxy", {})
+        assert get_field(result, "is_error", "isError") is True
+        text = result.content[0].text
+        assert "Invalid arguments for tool 'proxy'" in text
+        assert "Required property 'q' is missing" in text
+        assert "execution failed" not in text
+
+    @pytest.mark.asyncio
+    async def test_proxy_tool_rejects_undeclared_args(
+        self, mock_registry: MagicMock
+    ) -> None:
+        """A proxy schema with additionalProperties false rejects unknown keys."""
+
+        def proxy(**kwargs: Any) -> dict[str, Any]:
+            """Echo the received arguments."""
+            return kwargs
+
+        tool = Tool(
+            name="proxy",
+            description="proxy tool",
+            parameters={
+                "type": "object",
+                "properties": {"q": {"type": "string"}},
+                "required": ["q"],
+                "additionalProperties": False,
+            },
+            callable=proxy,
+        )
+        mock_registry._tools = {"proxy": tool}
+        server = route_table_to_mcp_server(RouteTable(mock_registry))
+        async with create_test_client(server) as client:
+            result = await client.call_tool("proxy", {"q": "ok", "junk": 1})
+        assert get_field(result, "is_error", "isError") is True
+        text = result.content[0].text
+        assert "Invalid arguments for tool 'proxy'" in text
+        assert "junk" in text
+        assert "not allowed" in text
+
+    @pytest.mark.asyncio
+    async def test_proxy_tool_bool_string_coerced(
+        self, mock_registry: MagicMock
+    ) -> None:
+        """MCP's string-boolean coercion also applies to proxy schemas."""
+
+        def proxy(**kwargs: Any) -> dict[str, Any]:
+            """Echo the received arguments."""
+            return kwargs
+
+        tool = Tool(
+            name="proxy",
+            description="proxy tool",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "q": {"type": "string"},
+                    "verbose": {"type": "boolean"},
+                },
+                "required": ["q"],
+            },
+            callable=proxy,
+        )
+        mock_registry._tools = {"proxy": tool}
+        server = route_table_to_mcp_server(RouteTable(mock_registry))
+        async with create_test_client(server) as client:
+            result = await client.call_tool("proxy", {"q": "ok", "verbose": "true"})
+        assert get_field(result, "is_error", "isError") is False
+        assert json.loads(result.content[0].text)["verbose"] is True
+
 
 # ---------------------------------------------------------------------------
 # 9. tools/list cache hints (MCP spec 2026-07-28)
@@ -1977,6 +2069,39 @@ class TestCallDeferred:
                 {"_target_tool": "discover_tools"},
             )
             assert get_field(result, "is_error", "isError")
+
+    async def test_call_deferred_target_argument_error_names_target(
+        self, discovery_route_table: RouteTable
+    ) -> None:
+        """Missing arguments for the deferred target reach the client by name."""
+        server = route_table_to_mcp_server(discovery_route_table)
+        async with create_test_client(server) as client:
+            result = await client.call_tool(
+                "call_deferred",
+                {"_target_tool": "search"},
+            )
+        assert get_field(result, "is_error", "isError") is True
+        text = result.content[0].text
+        assert "Invalid arguments for tool 'search'" in text
+        assert "Missing required field 'query'" in text
+        assert "execution failed" not in text
+
+    async def test_call_deferred_target_wrong_type_names_field(
+        self, discovery_route_table: RouteTable
+    ) -> None:
+        """A wrongly typed deferred target argument is reported to the client."""
+        server = route_table_to_mcp_server(discovery_route_table)
+        async with create_test_client(server) as client:
+            result = await client.call_tool(
+                "call_deferred",
+                {"_target_tool": "search", "query": "x", "limit": "many"},
+            )
+        assert get_field(result, "is_error", "isError") is True
+        text = result.content[0].text
+        assert "Invalid arguments for tool 'search'" in text
+        assert "limit" in text
+        assert "Expected int" in text
+        assert "execution failed" not in text
 
     async def test_discover_tools_returns_deferred_schema(
         self, discovery_route_table: RouteTable

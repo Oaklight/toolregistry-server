@@ -313,7 +313,7 @@ class TestValidateArguments:
         The validator receives a copy without ``pattern`` and
         ``patternProperties``; the served schema keeps both.
         """
-        import toolregistry_server.adapters.openapi.adapter as adapter
+        import toolregistry_server.argument_validation as validation
 
         def proxy(**kwargs):
             return kwargs
@@ -338,7 +338,7 @@ class TestValidateArguments:
         def spy(instance, schema, **kwargs):
             seen["schema"] = schema
 
-        monkeypatch.setattr(adapter, "schema_validate", spy)
+        monkeypatch.setattr(validation, "schema_validate", spy)
         _validate_arguments(route, {"q": "a" * 40 + "!", "x-extra": 1})
 
         validated = seen["schema"]
@@ -381,7 +381,7 @@ class TestValidateArguments:
 
     def test_without_spec_regex_leaves_nested_additional_properties_alone(self):
         """Relaxing one level must not descend into nested schemas."""
-        from toolregistry_server.adapters.openapi.adapter import _without_spec_regex
+        from toolregistry_server.argument_validation import _without_spec_regex
 
         schema = {
             "type": "object",
@@ -403,6 +403,36 @@ class TestValidateArguments:
         # The input is untouched.
         assert schema["patternProperties"] == {"^x-": {"type": "string"}}
         assert schema["properties"]["pat"]["pattern"] == "^[a-z]+$"
+
+    def test_deferred_target_arguments_are_validated(self):
+        """call_deferred validates the target's arguments as a 422."""
+        import dataclasses
+
+        from toolregistry import ToolRegistry
+
+        registry = ToolRegistry(tool_discovery=True)
+
+        def search(query: str) -> str:
+            """Search for items."""
+            return query
+
+        tool = Tool.from_function(search)
+        tool = dataclasses.replace(
+            tool,
+            metadata=dataclasses.replace(tool.metadata, defer=True),
+        )
+        registry.register(tool)
+        table = RouteTable(registry)
+        route = table.get_route("call_deferred")
+
+        with pytest.raises(RequestValidationError) as excinfo:
+            _validate_arguments(route, {"_target_tool": "search"})
+        assert excinfo.value.status_code == 422
+        assert excinfo.value.detail[0]["loc"] == ["body", "query"]
+        assert "Missing required field 'query'" in excinfo.value.detail[0]["msg"]
+        assert _validate_arguments(
+            route, {"_target_tool": "search", "query": "ok"}
+        ) == {"_target_tool": "search", "query": "ok"}
 
     @pytest.mark.parametrize("body", [[], "str", 123, None, True])
     def test_non_object_body_is_a_422(self, route_table, body):
