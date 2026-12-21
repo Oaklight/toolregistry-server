@@ -373,10 +373,11 @@
                         <input type="text" class="input" id="log-key-label-filter" placeholder="Key label" data-i18n-placeholder="log.keyLabel" autocomplete="off">
                         <input type="datetime-local" class="input" id="log-since-filter" title="Since" data-i18n-title="log.since">
                         <input type="datetime-local" class="input" id="log-until-filter" title="Until" data-i18n-title="log.until">
-                        <label class="warning-filter-label">
-                            <input type="checkbox" id="log-warnings-filter">
-                            <span data-i18n="filter.hasWarnings">⚠ Warnings only</span>
-                        </label>
+                        <select class="input select" id="log-warnings-filter">
+                            <option value="" data-i18n="log.warningsAny">Any warnings</option>
+                            <option value="true" data-i18n="log.warningsOnly">With warnings</option>
+                            <option value="false" data-i18n="log.warningsNone">Without warnings</option>
+                        </select>
                         <select class="input select" id="log-limit">
                             <option value="50" data-i18n="log.last50">Last 50</option>
                             <option value="100" selected data-i18n="log.last100">Last 100</option>

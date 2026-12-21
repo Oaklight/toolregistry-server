@@ -64,3 +64,26 @@ def test_filter_by_key_label_and_outcome(panel) -> None:
 def test_bad_filter_is_a_400(panel) -> None:
     status, _ = _get(f"{panel}/api/logs?outcome=nonsense")
     assert status == 400
+
+
+def test_stats_count_by_outcome(panel) -> None:
+    """A denied call has status error; the outcome count must still separate it."""
+    _, stats = _get(f"{panel}/api/logs/stats")
+    assert stats["by_status"] == {"success": 1, "error": 2}
+    assert stats["by_outcome"] == {"ok": 1, "error": 1, "denied": 1}
+
+
+def test_entries_carry_their_outcome(panel) -> None:
+    _, data = _get(f"{panel}/api/logs?outcome=denied")
+    assert [e["outcome"] for e in data["entries"]] == ["denied"]
+
+
+def test_warnings_filter_is_tri_state(panel) -> None:
+    _, any_ = _get(f"{panel}/api/logs")
+    _, only = _get(f"{panel}/api/logs?has_warnings=true")
+    _, none = _get(f"{panel}/api/logs?has_warnings=false")
+    assert any_["count"] == 3
+    assert only["count"] == 0
+    assert none["count"] == 3
+    status, _ = _get(f"{panel}/api/logs?has_warnings=maybe")
+    assert status == 400

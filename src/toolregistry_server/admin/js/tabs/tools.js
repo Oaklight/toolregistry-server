@@ -642,7 +642,11 @@ function showToolsForNamespace(namespace, status) {
 
 
 // ============== Tool Detail Modal ==============
+// Bumped on every dialog render; late async work compares it before it writes.
+let _detailRenderToken = 0;
+
 async function showToolDetailModal(toolName) {
+    const token = ++_detailRenderToken;
     try {
         const tool = await api.getTool(toolName);
         const titleEl = document.getElementById('detail-title');
@@ -735,7 +739,7 @@ async function showToolDetailModal(toolName) {
 
         document.getElementById('detail-body').innerHTML = html;
         document.getElementById('detail-overlay').classList.add('active');
-        appendToolCallSection(tool.name);
+        appendToolCallSection(tool.name, token);
     } catch (e) {
         showToast(t('toast.detailFailed', {error: e.message}), 'error');
     }
@@ -743,6 +747,7 @@ async function showToolDetailModal(toolName) {
 
 function closeDetailModal(event) {
     if (event && event.target !== event.currentTarget) return;
+    _detailRenderToken += 1;
     document.getElementById('detail-overlay').classList.remove('active');
 }
 

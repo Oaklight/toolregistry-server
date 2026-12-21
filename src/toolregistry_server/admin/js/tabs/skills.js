@@ -33,6 +33,14 @@ function renderSkillCatalog(data) {
         tools.length ? t('skills.tools', { tools: tools.join(', ') }) : '',
     ].filter(Boolean).map(escapeHtml).join(' · ');
 
+    if (data.available === false) {
+        body.innerHTML = `<div class="empty-state">
+            <div class="empty-state-icon">${t('skills.unavailable')}</div>
+            <div class="empty-state-text">${t('skills.unavailableHint')}</div>
+        </div>`;
+        return;
+    }
+
     if (skills.length === 0) {
         const rootList = roots.length
             ? `<div style="margin-top:8px;">${roots.map(root =>

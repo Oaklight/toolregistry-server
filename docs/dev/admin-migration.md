@@ -166,7 +166,7 @@ Consequence to confirm: `toolregistry.AdminServer` and friends disappear from th
 - `pyproject.toml:111` `[tool.setuptools.package-data] "toolregistry.admin"`: remove. No `MANIFEST.in` exists.
 - `pyproject.toml` ruff/ty/complexipy excludes and `vendor-dir = "src/toolregistry/_vendor"` stay (other vendored modules remain).
 - Server `pyproject.toml` now ships `toolregistry_server.admin` assets (`admin.html`, `css/*.css`, `js/*.js`, `js/*/*.js`); done here.
-- Server version floor: `toolregistry>=0.20.1`. The server already works against current core. Once core ships the public names, raise the floor and delete `_core_api.py` fallbacks.
+- Server version floor: `toolregistry>=0.20.1`. The server works against released core 0.21.0 and core master. Agent Skills exist only on unreleased core master (tag v0.21.0 has no `toolregistry.skills` and no skills mixin), so the skills routes are gated: `GET /api/skills` answers 200 with an empty list and `available: false` (the Skills tab shows an explanatory empty state), and the per-skill routes answer 404. `tests/test_admin_skills.py` is skipped when the registry has no `skill_status`. Once core ships the public names, raise the floor and delete `_core_api.py` fallbacks.
 
 ### Hub changes (not done; hub must not be edited from here)
 - `src/toolregistry_hub/server/app.py:43-50`: `registry.enable_admin(...)` keeps working through the shim as long as `toolregistry-server` is installed (it already is a hub dependency). Preferably call `toolregistry_server.admin.AdminServer` directly.
@@ -181,5 +181,25 @@ Consequence to confirm: `toolregistry.AdminServer` and friends disappear from th
 - Built-in tool detail modal gains the call tester (arguments, confirm, result, dangerous-tag warning).
 - Built-in Logs tab has outcome, key id, key label, since/until filters, a Principal column and the "execution logging is not enabled" message.
 - Gateway extension keeps only Keys, Clients, Frontends, Tunnel. Its `/ext/gateway/{sources,tools,logs}*` routes stay (the built-in UI calls them), so contract v1 is unchanged.
-- `panel_sources.py` and `panel_tools.py` are unchanged; `panel_logs.py` became `admin/log_query.py`.
+- `panel_sources.py` and `panel_tools.py` changed in one line each: they take `AsyncRuntime` from `toolregistry_server.admin._core_api`, so one module owns the fallback. `panel_logs.py` became `admin/log_query.py`.
 - Design-token CSS and grouped forms from the main checkout were re-applied to `ext/gateway/assets/gateway.css` and `main.js` (Keys, Frontends, Clients, Tunnel).
+
+## 10. `/api/logs` behaviour drift versus core's handler
+
+Intended, listed so release notes can carry it:
+- `limit` must be an integer from 1 to 1000; 0, above 1000 or non-numeric is a 400 (core accepted any value and 0 meant none).
+- An unknown `status` returns an empty list (core ignored it and returned everything).
+- `has_warnings` must be `true` or `false`; anything else is a 400 (core treated unknown text as false).
+- `/api/logs/stats` lost `total_added` and `max_entries`, and gained `by_key`, `by_outcome`, and filters (`tool_name`, `status`, `outcome`, `has_warnings`, `key_id`, `key_label`, `since`, `until`) so it matches the filtered table.
+- Entries now carry `principal` (`key_id`, `label`), `outcome` and an ISO `timestamp`.
+- The UI counts Successful/Errors/Denied/Busy by outcome, because a denied call has status `error` and a busy call status `success`. The per-key breakdown (`by_key`) is returned but not rendered; the key id appears in each row's Principal cell. The warnings filter is a tri-state select (any, with, without).
+
+## 11. Open question: adding sources after the Gateway Sources tab went away
+
+The old Gateway form could POST `/ext/gateway/sources` to add any kind. The new cards only edit (PUT). Adding goes through the built-in Register tab (`/api/sources/register`, then `SourceManagerHook.persist` when a hook is set). Evidence from reading the code, not from a run (未验证):
+- Kinds: Register offers openapi, mcp and python, the same three kinds.
+- MCP stdio: supported (a `command` string; the hook turns it into a stdio declaration). Needs an authenticated panel; an anonymous panel refuses it (403).
+- MCP auth: bearer, basic and free-form headers are supported.
+- Gaps against the old form: no transport choice (a URL always becomes streamable-http, so SSE cannot be selected); no `enabled` toggle at creation; no custom-header auth type with a header name (extra headers cover it); no env or args fields (args only inside the command string; whether that string is split the way the old form split it is unchecked); python is `module` plus `object`, the old form took `class`.
+- Persistence: the same `SourceManager` through the hook, but only when the panel was started with a source hook; the registration itself happens first and a persist failure is reported as `persisted: false`.
+Needs a real add-then-restart check for each kind before the old POST path is considered replaced.
