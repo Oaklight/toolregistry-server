@@ -137,16 +137,19 @@ def _validate_deferred_arguments(
     *,
     registry: Any,
     pattern_matcher: PatternMatcher | None = None,
+    resolved_target: tuple[str, RouteEntry] | None = None,
 ) -> dict[str, Any]:
     """Validate a ``call_deferred`` target's arguments after authorization.
 
-    Runs on the request loop: it reads the live route table and registry.
+    Pass ``resolved_target`` when it was resolved on the request loop, so
+    this step does not read the registry and can run in a worker thread.
 
     Args:
         route: The ``call_deferred`` route being called.
         arguments: The validated outer arguments.
         registry: The live ``ToolRegistry``.
         pattern_matcher: Optional bounded matcher, built once per request.
+        resolved_target: Pre-resolved ``(target_name, target_route)`` pair.
 
     Returns:
         Arguments to pass to the handler, with target arguments validated.
@@ -162,6 +165,7 @@ def _validate_deferred_arguments(
             arguments,
             registry=registry,
             pattern_matcher=pattern_matcher,
+            resolved_target=resolved_target,
         ),
     )
 

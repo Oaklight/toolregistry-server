@@ -60,6 +60,7 @@ from ..._vendor.httpserver import (
     StreamingResponse,
 )
 from ..._vendor.structlog import get_logger
+from ...argument_validation import resolve_deferred_target
 from ...auth import verify_token
 from ...isolation import (
     identity_header,
@@ -499,15 +500,21 @@ def _make_tool_handler(
         if refusal is not None:
             return refusal
 
-        try:
-            arguments = _validate_deferred_arguments(
-                current,
-                arguments,
-                registry=route_table.registry,
-                pattern_matcher=matcher,
-            )
-        except RequestValidationError as exc:
-            return _error(exc.status_code, exc.detail)
+        resolved_target = resolve_deferred_target(
+            current, arguments, registry=route_table.registry
+        )
+        if resolved_target is not None:
+            try:
+                arguments = await asyncio.to_thread(
+                    _validate_deferred_arguments,
+                    current,
+                    arguments,
+                    registry=route_table.registry,
+                    pattern_matcher=matcher,
+                    resolved_target=resolved_target,
+                )
+            except RequestValidationError as exc:
+                return _error(exc.status_code, exc.detail)
 
         try:
             result = await _execute_and_record(
