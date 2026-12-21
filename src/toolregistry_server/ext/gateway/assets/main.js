@@ -15,6 +15,7 @@ const STRINGS = {
         'gw.tab.sources': 'Sources',
         'gw.tab.tools': 'Tools',
         'gw.tab.logs': 'Logs',
+        'gw.tab.tunnel': 'Tunnel',
         'gw.refresh': 'Refresh',
         'gw.empty': 'Nothing to show',
         'gw.loading': 'Loading…',
@@ -199,6 +200,19 @@ const STRINGS = {
         'gw.logs.avg': 'Average duration',
         'gw.logs.total': 'Entries',
         'gw.logs.byKey': 'By principal',
+
+        'gw.tunnel.title': 'Connectivity exposure',
+        'gw.tunnel.hint': 'Outbound tunnel status. Exposure is configured at startup and is read-only here.',
+        'gw.tunnel.provider': 'Provider',
+        'gw.tunnel.status': 'Status',
+        'gw.tunnel.origin': 'Public origin',
+        'gw.tunnel.error': 'Error',
+        'gw.tunnel.readOnly': 'Start or stop the tunnel from the server command line; this page only reports the current state.',
+        'gw.tunnel.statusDisabled': 'Disabled',
+        'gw.tunnel.statusStopped': 'Stopped',
+        'gw.tunnel.statusStarting': 'Starting',
+        'gw.tunnel.statusActive': 'Active',
+        'gw.tunnel.statusFailed': 'Failed',
     },
     zh: {
         'gw.tab.keys': '密钥',
@@ -207,6 +221,7 @@ const STRINGS = {
         'gw.tab.sources': '来源',
         'gw.tab.tools': '工具',
         'gw.tab.logs': '日志',
+        'gw.tab.tunnel': '隧道',
         'gw.refresh': '刷新',
         'gw.empty': '暂无内容',
         'gw.loading': '加载中…',
@@ -391,6 +406,19 @@ const STRINGS = {
         'gw.logs.avg': '平均耗时',
         'gw.logs.total': '记录数',
         'gw.logs.byKey': '按主体统计',
+
+        'gw.tunnel.title': '连通性暴露',
+        'gw.tunnel.hint': '出站隧道状态。暴露在启动时配置，此页面只读。',
+        'gw.tunnel.provider': '提供者',
+        'gw.tunnel.status': '状态',
+        'gw.tunnel.origin': '公开源',
+        'gw.tunnel.error': '错误',
+        'gw.tunnel.readOnly': '启停隧道请通过服务器命令行配置；此页面只显示当前状态。',
+        'gw.tunnel.statusDisabled': '未启用',
+        'gw.tunnel.statusStopped': '已停止',
+        'gw.tunnel.statusStarting': '启动中',
+        'gw.tunnel.statusActive': '运行中',
+        'gw.tunnel.statusFailed': '失败',
     },
 };
 
@@ -416,6 +444,7 @@ const state = {
     logs: [],
     logStats: null,
     logFilters: {},
+    connectivity: null,
 };
 
 let root = null;
@@ -2000,6 +2029,86 @@ async function loadLogs() {
     }
 }
 
+// ---------------------------------------------------------------- tunnel
+
+function tunnelStatusLabel(status) {
+    const map = {
+        disabled: 'gw.tunnel.statusDisabled',
+        stopped: 'gw.tunnel.statusStopped',
+        starting: 'gw.tunnel.statusStarting',
+        active: 'gw.tunnel.statusActive',
+        failed: 'gw.tunnel.statusFailed',
+    };
+    return T(map[status] || 'gw.tunnel.statusStopped');
+}
+
+function tunnelStatusKind(status) {
+    if (status === 'active') return 'active';
+    if (status === 'failed') return 'failed';
+    if (status === 'starting') return 'excluded';
+    return 'disabled';
+}
+
+function renderTunnel() {
+    const host = root.querySelector('#gw-tunnel');
+    if (!host) return;
+    host.replaceChildren();
+
+    const info = state.connectivity;
+    const body = [];
+    if (!info) {
+        body.push(message(T('gw.loading'), 'info'));
+    } else {
+        const status = String(info.status || 'disabled');
+        const origin = info.origin
+            ? el('td', {}, [el('a', {
+                href: info.origin,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                text: info.origin,
+            })])
+            : el('td', { text: '—' });
+        body.push(table(
+            [
+                'gw.tunnel.provider',
+                'gw.tunnel.status',
+                'gw.tunnel.origin',
+                'gw.tunnel.error',
+            ],
+            [el('tr', {}, [
+                el('td', { class: 'gw-mono', text: info.provider || 'none' }),
+                el('td', {}, [pill(tunnelStatusLabel(status), tunnelStatusKind(status))]),
+                origin,
+                el('td', { text: info.error || '—' }),
+            ])],
+        ));
+        body.push(el('p', { class: 'gw-hint', text: T('gw.tunnel.readOnly') }));
+    }
+
+    host.appendChild(
+        section('gw.tunnel.title', 'gw.tunnel.hint', [
+            el('button', {
+                class: 'gw-btn',
+                type: 'button',
+                text: T('gw.refresh'),
+                onclick: () => loadTunnel(),
+            }),
+        ], el('div', {}, body)),
+    );
+}
+
+async function loadTunnel() {
+    const host = root.querySelector('#gw-tunnel');
+    if (!host) return;
+    try {
+        const data = await call('get', '/connectivity');
+        state.connectivity = data.connectivity || null;
+        renderTunnel();
+    } catch (error) {
+        host.replaceChildren(message(error.message, 'error'));
+    }
+}
+
 // ---------------------------------------------------------------- shell
 
 function renderTabs() {
@@ -2007,6 +2116,7 @@ function renderTabs() {
         ['keys', 'gw.tab.keys'],
         ['clients', 'gw.tab.clients'],
         ['frontends', 'gw.tab.frontends'],
+        ['tunnel', 'gw.tab.tunnel'],
         ['sources', 'gw.tab.sources'],
         ['tools', 'gw.tab.tools'],
         ['logs', 'gw.tab.logs'],
@@ -2036,6 +2146,7 @@ function render() {
         keys: el('div', { id: 'gw-keys', class: 'gw-pane', role: 'tabpanel' }),
         clients: el('div', { id: 'gw-clients', class: 'gw-pane', role: 'tabpanel' }),
         frontends: el('div', { id: 'gw-frontends', class: 'gw-pane', role: 'tabpanel' }),
+        tunnel: el('div', { id: 'gw-tunnel', class: 'gw-pane', role: 'tabpanel' }),
         sources: el('div', { id: 'gw-sources', class: 'gw-pane', role: 'tabpanel' }),
         tools: el('div', { id: 'gw-tools', class: 'gw-pane', role: 'tabpanel' }),
         logs: el('div', { id: 'gw-logs', class: 'gw-pane', role: 'tabpanel' }),
@@ -2049,6 +2160,7 @@ function render() {
     if (state.tab === 'keys') renderKeys();
     else if (state.tab === 'clients') renderClients();
     else if (state.tab === 'frontends') renderFrontends();
+    else if (state.tab === 'tunnel') renderTunnel();
     else if (state.tab === 'sources') renderSources();
     else if (state.tab === 'tools') renderTools();
     else renderLogs();
@@ -2058,6 +2170,7 @@ async function refreshCurrent() {
     if (state.tab === 'keys') await loadKeys();
     else if (state.tab === 'clients') await loadClients();
     else if (state.tab === 'frontends') await loadFrontends();
+    else if (state.tab === 'tunnel') await loadTunnel();
     else if (state.tab === 'sources') await loadSources();
     else if (state.tab === 'tools') await loadTools();
     else await loadLogs();
