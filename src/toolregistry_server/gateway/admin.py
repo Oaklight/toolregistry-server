@@ -1,6 +1,6 @@
-"""Host the core admin panel as the gateway's ``admin`` frontend.
+"""Host the admin panel as the gateway's ``admin`` frontend.
 
-The core :class:`toolregistry.admin.AdminServer` is a threaded HTTP server,
+The :class:`toolregistry_server.admin.AdminServer` is a threaded HTTP server,
 not an ASGI application.  The gateway therefore starts it on a loopback
 ephemeral port and reverse-proxies the admin frontend to it.  Externally
 there is still one process and one port: the panel is reachable only through
@@ -512,7 +512,7 @@ class SourceManagerHook:
             SourcePersistenceError: If the declaration is invalid or the
                 configuration file could not be written.
         """
-        from toolregistry.admin.source_hook import SourcePersistenceError
+        from toolregistry_server.admin.source_hook import SourcePersistenceError
 
         try:
             if change.action == "remove":
@@ -609,7 +609,7 @@ class GatewayAdminHost:
 
     def _build_server(self) -> Any:
         """Build a core :class:`AdminServer` with the gateway extension."""
-        from toolregistry.admin.server import AdminServer
+        from toolregistry_server.admin.server import AdminServer
 
         # The installed core may predate the extension contract, so its type
         # stub does not list ``extensions`` or ``source_hook``.  Runtime
@@ -672,20 +672,12 @@ class GatewayAdminHost:
             The loopback port the panel listens on.
 
         Raises:
-            RuntimeError: If the core admin extension contract is missing or
-                the panel fails to start.  A contract violation raised by
+            RuntimeError: If the panel fails to start.  A contract violation raised by
                 ``AdminServer.start()`` propagates unchanged.
         """
         with self._lock:
             if self._port is not None:
                 return self._port
-            try:
-                import toolregistry.admin.extensions  # noqa: F401
-            except ImportError as exc:
-                raise RuntimeError(
-                    "the admin frontend requires the core admin extension "
-                    "contract (toolregistry 0.21.0 or newer)"
-                ) from exc
             try:
                 server = self._build_server()
                 info = server.start()

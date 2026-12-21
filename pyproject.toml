@@ -95,6 +95,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 "toolregistry_server" = ["py.typed"]
 "toolregistry_server.ext.gateway" = ["assets/*.js", "assets/*.css"]
+"toolregistry_server.admin" = ["admin.html", "css/*.css", "js/*.js", "js/*/*.js"]
 
 [tool.ruff]
 line-length = 88

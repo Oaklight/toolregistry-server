@@ -45,7 +45,6 @@ Example:
 
 from __future__ import annotations
 
-import dataclasses
 import functools
 import html
 import json
@@ -53,8 +52,14 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
+from toolregistry_server.admin.log_query import (
+    entry_json,
+    parse_filters,
+    select_entries,
+    summarise,
+)
+
 from ..._vendor.structlog import get_logger
-from .panel_logs import parse_filters, principal_view, select_entries, summarise
 from .panel_sources import (
     mcp_auth_to_headers,
     merge_secrets,
@@ -1086,7 +1091,7 @@ class GatewayAdminExtension:
         filters = parse_filters(request.query_params)
         entries = select_entries(log.get_entries(), filters)
         return {
-            "entries": [_entry_json(entry) for entry in entries],
+            "entries": [entry_json(entry) for entry in entries],
             "count": len(entries),
         }
 
@@ -1128,21 +1133,6 @@ def _callback_page(status: int, message: str) -> Any:
         content_type="text/html; charset=utf-8",
         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
-
-
-def _entry_json(entry: Any) -> dict[str, Any]:
-    """Serialise one log entry with its principal and an ISO timestamp.
-
-    The entry is projected through the tool-result encoder: a logged
-    argument may be a ``datetime`` or ``Decimal``, which the plain
-    ``JSONResponse`` would refuse.
-    """
-    from toolregistry.utils import ToolResultJSONEncoder
-
-    data = dataclasses.asdict(entry)
-    data["timestamp"] = entry.timestamp.isoformat()
-    data["principal"] = principal_view(entry)
-    return json.loads(json.dumps(data, cls=ToolResultJSONEncoder))
 
 
 __all__ = ["GATEWAY_EXTENSION_NAME", "GatewayAdminExtension", "REQUIRES_API"]
