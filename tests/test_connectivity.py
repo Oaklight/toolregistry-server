@@ -45,6 +45,11 @@ from toolregistry_server.gateway import GatewayAdapter
 @pytest.fixture(autouse=True)
 def _never_signal_real_process_groups(monkeypatch):
     """FakeProcess pids can collide with live CI processes; never kill them."""
+
+    def _missing_group(pid):
+        raise ProcessLookupError(pid)
+
+    monkeypatch.setattr(cloudflare.os, "getpgid", _missing_group)
     monkeypatch.setattr(cloudflare.os, "killpg", lambda pid, sig: None)
 
 
