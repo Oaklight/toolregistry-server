@@ -7,7 +7,7 @@ OpenAPI 适配器将 `ToolRegistry` 工具暴露为 RESTful HTTP 端点，可使
 适配器自动：
 
 - 为每个注册的工具创建 POST 端点
-- 按路由发布的 JSON Schema（签名派生的工具则按工具自身的校验模型）校验每个请求体
+- 按路由发布的 JSON Schema（签名派生的工具则按工具自身的校验模型）校验每个请求体，包括 `call_deferred` 转发给延迟工具的参数
 - 生成 OpenAPI 模式（可在 `/openapi.json` 访问）
 - 提供 `/tools` 元数据端点，列出可用工具
 - 支持运行时启用/禁用单个工具
