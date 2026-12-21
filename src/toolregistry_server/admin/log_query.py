@@ -1,11 +1,9 @@
 """Principal-aware filtering over the registry execution log (#252).
 
-The core panel exposes ``GET /api/logs`` with a tool, status and warnings
-filter only.  Its handler lives in the installed ``toolregistry`` package, so
-the gateway extension cannot add query parameters to it.  This module is the
-server-side half of the extension's own Logs view: the same entries, with the
-principal, outcome and time-range filters the issue asks for, and a matching
-statistics view so a count always agrees with the filtered table.
+Shared by the admin panel's built-in ``/api/logs`` routes and the gateway
+extension.  The previous core handler filtered by tool, status and warnings
+only; this module adds the principal, outcome and time-range filters and a
+matching statistics view so a count always agrees with the filtered table.
 
 A refused call (``denied``) and a call that never got a concurrency slot
 (``busy``) are recorded too, from #255 onward.  Their entry carries the real
@@ -17,6 +15,8 @@ falls back to the status.
 
 from __future__ import annotations
 
+import dataclasses
+import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -348,10 +348,32 @@ def summarise(entries: Sequence[Any]) -> dict[str, Any]:
     }
 
 
+def entry_json(entry: Any) -> dict[str, Any]:
+    """Serialise one log entry with its principal and an ISO timestamp.
+
+    The entry is projected through the tool-result encoder: a logged
+    argument may be a ``datetime`` or ``Decimal``, which a plain JSON
+    encoder would refuse.
+
+    Args:
+        entry: One execution-log entry.
+
+    Returns:
+        A JSON-ready mapping.
+    """
+    from toolregistry.utils import ToolResultJSONEncoder
+
+    data = dataclasses.asdict(entry)
+    data["timestamp"] = entry.timestamp.isoformat()
+    data["principal"] = principal_view(entry)
+    return json.loads(json.dumps(data, cls=ToolResultJSONEncoder))
+
+
 __all__ = [
     "MAX_LIMIT",
     "LogFilterError",
     "LogFilters",
+    "entry_json",
     "parse_filters",
     "principal_view",
     "select_entries",

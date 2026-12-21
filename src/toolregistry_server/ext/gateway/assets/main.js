@@ -441,9 +441,6 @@ const state = {
     toolName: null,
     toolDetail: null,
     toolCall: null,
-    logs: [],
-    logStats: null,
-    logFilters: {},
     connectivity: null,
 };
 
@@ -1872,163 +1869,6 @@ async function inspectTool(name) {
     }
 }
 
-// ---------------------------------------------------------------- logs
-
-function logQuery() {
-    const filters = state.logFilters;
-    const query = new URLSearchParams();
-    for (const [name, value] of Object.entries(filters)) {
-        if (value !== undefined && value !== null && value !== '') {
-            query.set(name, value);
-        }
-    }
-    const text = query.toString();
-    return text ? '?' + text : '';
-}
-
-function logFiltersForm() {
-    const filters = state.logFilters;
-    const input = (name, type, placeholder) => el('input', {
-        name, type: type || 'text', value: filters[name] || '',
-        autocomplete: 'off', placeholder: placeholder || '',
-    });
-    return el('form', {
-        class: 'gw-form gw-form-inline',
-        onsubmit: (event) => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            state.logFilters = {
-                key_id: String(data.get('key_id') || '').trim(),
-                key_label: String(data.get('key_label') || '').trim(),
-                outcome: String(data.get('outcome') || ''),
-                has_warnings: String(data.get('has_warnings') || ''),
-                tool_name: String(data.get('tool_name') || '').trim(),
-                since: String(data.get('since') || ''),
-                until: String(data.get('until') || ''),
-                limit: String(data.get('limit') || '').trim(),
-            };
-            refreshCurrent();
-        },
-    }, [
-        field('gw.logs.keyId', input('key_id', 'text', 'key_…')),
-        field('gw.logs.keyLabel', input('key_label', 'text', 'build-bot')),
-        field('gw.logs.outcome', el('select', { name: 'outcome' }, [
-            el('option', { value: '', text: T('gw.logs.any') }),
-            el('option', { value: 'ok', text: T('gw.logs.ok') }),
-            el('option', { value: 'error', text: T('gw.logs.error') }),
-            el('option', { value: 'busy', text: T('gw.logs.busy') }),
-            el('option', { value: 'denied', text: T('gw.logs.denied') }),
-        ])),
-        field('gw.logs.warnings', el('select', { name: 'has_warnings' }, [
-            el('option', {
-                value: '', text: T('gw.logs.warningsAny'),
-                selected: filters.has_warnings ? null : 'selected',
-            }),
-            el('option', {
-                value: 'true', text: T('gw.logs.warningsOnly'),
-                selected: filters.has_warnings === 'true' ? 'selected' : null,
-            }),
-            el('option', {
-                value: 'false', text: T('gw.logs.warningsNone'),
-                selected: filters.has_warnings === 'false' ? 'selected' : null,
-            }),
-        ])),
-        field('gw.logs.tool', input('tool_name', 'text', 'calc-add')),
-        field('gw.logs.since', input('since', 'datetime-local')),
-        field('gw.logs.until', input('until', 'datetime-local')),
-        field('gw.logs.limit', input('limit', 'number')),
-        el('div', { class: 'gw-actions' }, [
-            el('button', {
-                class: 'gw-btn gw-btn-primary', type: 'submit', text: T('gw.logs.apply'),
-            }),
-            el('button', {
-                class: 'gw-btn',
-                type: 'button',
-                text: T('gw.logs.reset'),
-                onclick: () => {
-                    state.logFilters = {};
-                    renderLogs();
-                    refreshCurrent();
-                },
-            }),
-        ]),
-    ]);
-}
-
-function renderLogs() {
-    const host = root.querySelector('#gw-logs');
-    if (!host) return;
-    host.replaceChildren();
-
-    const rows = state.logs.map((entry) => {
-        const principal = entry.principal || {};
-        return el('tr', {}, [
-            el('td', { class: 'text-muted', text: formatTime(entry.timestamp) }),
-            el('td', { class: 'gw-mono', text: entry.tool_name }),
-            el('td', { text: principal.label || '—' }),
-            el('td', { class: 'gw-mono', text: principal.key_id || '—' }),
-            el('td', {}, [pill(entry.status, entry.status === 'success' ? 'applied' : 'failed')]),
-            el('td', {
-                text: entry.duration_ms ? entry.duration_ms.toFixed(2) + ' ms' : '—',
-            }),
-        ]);
-    });
-
-    const stats = state.logStats || {};
-    const byKey = Object.entries(stats.by_key || {})
-        .map(([label, count]) => label + ': ' + count)
-        .join(', ');
-
-    host.appendChild(
-        section('gw.logs.title', 'gw.logs.hint', [
-            el('button', {
-                class: 'gw-btn', type: 'button', text: T('gw.refresh'),
-                onclick: () => refreshCurrent(),
-            }),
-        ], el('div', {}, [
-            logFiltersForm(),
-            el('p', { class: 'gw-hint', text: T('gw.logs.busyDenied') }),
-            el('div', { class: 'gw-stat-row' }, [
-                el('span', { text: T('gw.logs.count', { count: state.logs.length }) }),
-                el('span', { text: T('gw.logs.total') + ': ' + (stats.total_entries ?? 0) }),
-                el('span', {
-                    text: T('gw.logs.avg') + ': '
-                        + Number(stats.avg_duration_ms || 0).toFixed(2) + ' ms',
-                }),
-                el('span', { text: T('gw.logs.byKey') + ': ' + (byKey || '—') }),
-            ]),
-            table(
-                [
-                    'gw.logs.time',
-                    'gw.logs.tool',
-                    'gw.logs.principal',
-                    'gw.logs.keyId',
-                    'gw.logs.status',
-                    'gw.logs.duration',
-                ],
-                rows,
-            ),
-        ])),
-    );
-}
-
-async function loadLogs() {
-    const host = root.querySelector('#gw-logs');
-    if (!host) return;
-    try {
-        const query = logQuery();
-        const [entries, stats] = await Promise.all([
-            call('get', '/logs' + query),
-            call('get', '/logs/stats' + query),
-        ]);
-        state.logs = entries.entries || [];
-        state.logStats = stats;
-        renderLogs();
-    } catch (error) {
-        host.replaceChildren(message(error.message, 'error'));
-    }
-}
-
 // ---------------------------------------------------------------- tunnel
 
 function tunnelStatusLabel(status) {
@@ -2119,7 +1959,6 @@ function renderTabs() {
         ['tunnel', 'gw.tab.tunnel'],
         ['sources', 'gw.tab.sources'],
         ['tools', 'gw.tab.tools'],
-        ['logs', 'gw.tab.logs'],
     ];
     const bar = el('div', { class: 'gw-tabs', role: 'tablist' }, tabs.map(([name, key]) => (
         el('button', {
@@ -2149,7 +1988,6 @@ function render() {
         tunnel: el('div', { id: 'gw-tunnel', class: 'gw-pane', role: 'tabpanel' }),
         sources: el('div', { id: 'gw-sources', class: 'gw-pane', role: 'tabpanel' }),
         tools: el('div', { id: 'gw-tools', class: 'gw-pane', role: 'tabpanel' }),
-        logs: el('div', { id: 'gw-logs', class: 'gw-pane', role: 'tabpanel' }),
     };
     for (const [name, pane] of Object.entries(panes)) {
         pane.style.display = name === state.tab ? '' : 'none';
@@ -2162,8 +2000,7 @@ function render() {
     else if (state.tab === 'frontends') renderFrontends();
     else if (state.tab === 'tunnel') renderTunnel();
     else if (state.tab === 'sources') renderSources();
-    else if (state.tab === 'tools') renderTools();
-    else renderLogs();
+    else renderTools();
 }
 
 async function refreshCurrent() {
@@ -2172,8 +2009,7 @@ async function refreshCurrent() {
     else if (state.tab === 'frontends') await loadFrontends();
     else if (state.tab === 'tunnel') await loadTunnel();
     else if (state.tab === 'sources') await loadSources();
-    else if (state.tab === 'tools') await loadTools();
-    else await loadLogs();
+    else await loadTools();
 }
 
 export async function register({ container, api, i18n }) {

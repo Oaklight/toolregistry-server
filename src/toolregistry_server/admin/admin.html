@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="en" data-scheme="paper" data-mode="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ToolRegistry Admin Panel</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23C2922E' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m15 12-8.373 8.373a1 1 0 1 1-3-3L12 9'/%3E%3Cpath d='m18 15 4-4'/%3E%3Cpath d='m21.5 11.5-1.914-1.914A2 2 0 0 1 19 8.172V7l-2.26-2.26a6 6 0 0 0-4.202-1.756L9 2.96l.92.82A6.18 6.18 0 0 1 12 8.4V10l2 2h1.172a2 2 0 0 1 1.414.586L18.5 14.5'/%3E%3C/svg%3E">
+    <script>
+        // Apply the stored scheme and mode before the first paint so a
+        // reload does not flash the defaults, and keep the two attributes
+        // valid even when localStorage holds something stale.
+        (function () {
+            try {
+                var s = localStorage.getItem('toolregistry-scheme');
+                if (s !== 'paper' && s !== 'slate') s = 'paper';
+                var m = localStorage.getItem('toolregistry-mode');
+                if (m !== 'light' && m !== 'dark') {
+                    m = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+                }
+                document.documentElement.setAttribute('data-scheme', s);
+                document.documentElement.setAttribute('data-mode', m);
+                var c = localStorage.getItem('toolregistry-console');
+
+            } catch (e) {}
+        }());
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="assets/css/base.css">
+    <link rel="stylesheet" href="assets/css/components.css">
+</head>
+<body data-auth="pending">
+    <div class="auth-screen" id="auth-screen" hidden>
+        <form class="auth-card" id="auth-form" method="post" autocomplete="off">
+            <div class="auth-brand" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m15 12-8.373 8.373a1 1 0 1 1-3-3L12 9"></path>
+                    <path d="m18 15 4-4"></path>
+                    <path d="m21.5 11.5-1.914-1.914A2 2 0 0 1 19 8.172V7l-2.26-2.26a6 6 0 0 0-4.202-1.756L9 2.96l.92.82A6.18 6.18 0 0 1 12 8.4V10l2 2h1.172a2 2 0 0 1 1.414.586L18.5 14.5"></path>
+                </svg>
+            </div>
+            <h1 class="auth-title">ToolRegistry <span data-i18n="auth.console">Admin Console</span></h1>
+            <p class="auth-subtitle" data-i18n="auth.subtitle">Enter the admin token to open the panel.</p>
+            <div class="auth-field">
+                <input class="auth-input" id="auth-token" name="token" type="password"
+                       autocomplete="current-password" spellcheck="false" required
+                       placeholder="Admin token" data-i18n-placeholder="auth.tokenLabel"
+                       aria-label="Admin token" data-i18n-aria-label="auth.tokenLabel">
+                <button class="auth-reveal" id="auth-reveal" type="button" tabindex="-1"
+                        aria-pressed="false" title="Show token"
+                        data-i18n-title="auth.showToken"
+                        aria-label="Show token" data-i18n-aria-label="auth.showToken"></button>
+            </div>
+            <p class="auth-caps" id="auth-caps" hidden data-i18n="auth.capsLock">Caps Lock is on</p>
+            <p class="auth-error" id="auth-error" role="alert" aria-live="polite"></p>
+            <button class="auth-submit" id="auth-submit" type="submit" data-i18n="auth.submit">Sign in</button>
+            <div class="auth-foot">
+                <span class="auth-foot-note" data-i18n="auth.footNote">Local admin access</span>
+                <span class="auth-prefs">
+                    <button class="auth-pref-btn" id="auth-theme" type="button" onclick="toggleMode()"
+                            title="Toggle dark mode" data-i18n-title="theme.toggleMode"
+                            aria-label="Toggle dark mode" data-i18n-aria-label="theme.toggleMode">
+                        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                             stroke-width="2" stroke-linecap="round">
+                            <circle cx="12" cy="12" r="4"></circle>
+                            <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path>
+                        </svg>
+                        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                             stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path>
+                        </svg>
+                    </button>
+                    <!-- Filled by auth.js: a toggle for two languages, a menu for
+                         more than two. -->
+                    <span class="auth-lang-slot" id="auth-lang-slot"></span>
+                </span>
+            </div>
+        </form>
+    </div>
+    <div class="app" id="app">
+        <header class="header">
+            <div class="header-content">
+                <button class="btn-refresh console-burger" id="console-burger" onclick="toggleConsole()"
+                        title="Sections" data-i18n-title="btn.menu" aria-label="Toggle navigation" data-i18n-aria-label="btn.toggleNav">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                        <line x1="3" y1="6" x2="21" y2="6"></line>
+                        <line x1="3" y1="12" x2="21" y2="12"></line>
+                        <line x1="3" y1="18" x2="21" y2="18"></line>
+                    </svg>
+                </button>
+                <div class="logo">
+                    <div class="logo-icon">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="m15 12-8.373 8.373a1 1 0 1 1-3-3L12 9"></path>
+                            <path d="m18 15 4-4"></path>
+                            <path d="m21.5 11.5-1.914-1.914A2 2 0 0 1 19 8.172V7l-2.26-2.26a6 6 0 0 0-4.202-1.756L9 2.96l.92.82A6.18 6.18 0 0 1 12 8.4V10l2 2h1.172a2 2 0 0 1 1.414.586L18.5 14.5"></path>
+                        </svg>
+                    </div>
+                    <span data-i18n="app.title">ToolRegistry Admin Panel</span>
+                </div>
+                <div class="header-actions">
+                    <div class="status-indicator" id="status-indicator" title="Connected" data-i18n-title="status.connected">
+                        <span class="status-dot" id="status-dot"></span>
+                    </div>
+                </div>
+            </div>
+        </header>
+
+        <div class="shell">
+            <nav class="console" id="console" aria-label="Sections" data-i18n-aria-label="nav.sections">
+                <div class="console-label" data-i18n="nav.manage">Manage</div>
+                <div class="console-group" data-nav-group="manage">
+                    <button class="console-item active" data-tab="tools" onclick="switchTab('tools')" title="Tools" data-i18n-title="tab.tools">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 12-8.373 8.373a1 1 0 1 1-3-3L12 9"></path><path d="m18 15 4-4"></path><path d="m21.5 11.5-1.914-1.914A2 2 0 0 1 19 8.172V7l-2.26-2.26a6 6 0 0 0-4.202-1.756L9 2.96l.92.82A6.18 6.18 0 0 1 12 8.4V10l2 2h1.172a2 2 0 0 1 1.414.586L18.5 14.5"></path></svg>
+                        <span class="console-item-label" data-i18n="tab.tools">Tools</span>
+                        <span class="console-count" id="console-tools-count"></span>
+                    </button>
+                    <button class="console-item" data-tab="sources" onclick="switchTab('sources')" title="Sources" data-i18n-title="tab.sources">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v6M12 16v6M2 12h6M16 12h6"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                        <span class="console-item-label" data-i18n="tab.sources">Sources</span>
+                    </button>
+                    <button class="console-item" data-tab="skills" onclick="switchTab('skills')" title="Skills" data-i18n-title="tab.skills">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.4 5.6L20 9.6l-4 4.1.9 5.9L12 16.8 7.1 19.6 8 13.7 4 9.6l5.6-1z"></path></svg>
+                        <span class="console-item-label" data-i18n="tab.skills">Skills</span>
+                    </button>
+                </div>
+
+                <hr class="console-sep">
+                <div class="console-label" data-i18n="nav.observe">Observe</div>
+                <div class="console-group" data-nav-group="observe">
+                    <button class="console-item" data-tab="logs" onclick="switchTab('logs')" title="Logs" data-i18n-title="tab.logs">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"></path></svg>
+                        <span class="console-item-label" data-i18n="tab.logs">Logs</span>
+                    </button>
+                    <button class="console-item" data-tab="permissions" onclick="switchTab('permissions')" title="Permissions" data-i18n-title="tab.permissions">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"></rect><path d="M8 10V7a4 4 0 0 1 8 0v3"></path></svg>
+                        <span class="console-item-label" data-i18n="tab.permissions">Permissions</span>
+                    </button>
+                    <button class="console-item" data-tab="schema" onclick="switchTab('schema')" title="Schema" data-i18n-title="tab.schema">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"></path></svg>
+                        <span class="console-item-label" data-i18n="tab.schema">Schema</span>
+                    </button>
+                </div>
+
+                <div class="console-spacer"></div>
+                <div class="console-foot">
+                    <button class="console-foot-btn" id="modeToggle" onclick="toggleMode()" title="Toggle dark mode" data-i18n-title="theme.toggleMode" aria-label="Toggle dark mode" data-i18n-aria-label="theme.toggleMode"><svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg><svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path></svg></button>
+                    <button class="console-foot-btn lang-toggle" id="langToggle" onclick="toggleLang()" title="Language" data-i18n-title="auth.language" aria-label="Language" data-i18n-aria-label="auth.language">EN</button>
+                    <button class="console-foot-btn" data-tab="settings" onclick="switchTab('settings')" title="Settings" data-i18n-title="tab.settings" aria-label="Settings" data-i18n-aria-label="tab.settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></button>
+                    <button class="console-foot-btn" id="signOut" onclick="signOut()" title="Sign out" data-i18n-title="auth.signOut" aria-label="Sign out" data-i18n-aria-label="auth.signOut"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg></button>
+                </div>
+            </nav>
+            <button class="console-scrim" onclick="toggleConsole()" tabindex="-1" aria-hidden="true"></button>
+
+            <main class="main">
+<div id="tab-tools" class="tab-content">
+    <div class="grid">
+        <!-- Stats Card -->
+        <div class="card grid-full">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="section.overview">Overview</h2>
+            </div>
+            <div class="card-body" style="padding: 0;">
+                <div class="stats-grid" id="stats-grid">
+                    <div class="loading"><div class="spinner"></div><span data-i18n="misc.loading">Loading...</span></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Tools Card -->
+        <div class="card grid-full">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="section.tools">Tools</h2>
+                <div class="flex gap-2">
+                    <button class="btn btn-secondary btn-sm btn-square" id="toggle-expand-btn" onclick="toggleAllGroups()" title="Expand all" data-i18n-title="misc.expandAll">
+                        <svg id="toggle-expand-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3l4 4 4-4"/><path d="M4 9l4 4 4-4"/></svg>
+                    </button>
+                    <button class="btn btn-primary btn-sm" onclick="openAddSource()" data-i18n="source.add">Add source</button>
+                    <button class="btn btn-secondary btn-sm" onclick="refreshTools(); refreshStats()" data-i18n="btn.refresh">Refresh</button>
+                </div>
+            </div>
+            <div class="card-body no-padding">
+                <div class="search-bar" style="padding: 16px 16px 0;">
+                    <div class="search-input">
+                        <span class="search-icon">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <circle cx="11" cy="11" r="8"></circle>
+                                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                            </svg>
+                        </span>
+                        <input type="text" class="input" id="tool-search" placeholder="Search tools..." data-i18n-placeholder="label.searchTools" oninput="filterTools()">
+                    </div>
+                    <select class="input select" id="namespace-filter" onchange="filterTools()">
+                        <option value="" data-i18n="filter.allNamespaces">All Namespaces</option>
+                    </select>
+                    <select class="input select" id="status-filter" onchange="filterTools()">
+                        <option value="" data-i18n="filter.allStatus">All Status</option>
+                        <option value="enabled" data-i18n="filter.enabled">Enabled</option>
+                        <option value="disabled" data-i18n="filter.disabled">Disabled</option>
+                    </select>
+                    <select class="input select" id="tag-filter" onchange="filterTools()">
+                        <option value="" data-i18n="filter.allTags">All Tags</option>
+                    </select>
+                    <select class="input select" id="locality-filter" onchange="filterTools()">
+                        <option value="" data-i18n="filter.allLocality">All Locality</option>
+                        <option value="local" data-i18n="filter.local">Local</option>
+                        <option value="remote" data-i18n="filter.remote">Remote</option>
+                        <option value="any" data-i18n="filter.any">Any</option>
+                    </select>
+                    <select class="input select" id="source-filter" onchange="filterTools()">
+                        <option value="" data-i18n="filter.allSources">All Sources</option>
+                    </select>
+                    <button class="btn btn-secondary btn-sm" type="button" onclick="clearToolFilters()" data-i18n="btn.resetFilters">Reset</button>
+                </div>
+                <div id="deferred-warning" class="notice" style="display: none;"></div>
+                <div class="table-container">
+                    <table class="tools-table">
+                        <thead>
+                            <tr>
+                                <th class="col-chevron"></th>
+                                <th class="col-name" data-i18n="col.name">Name</th>
+                                <th class="col-think" data-i18n="col.think">Think</th>
+                                <th class="col-defer" data-i18n="col.defer">Defer</th>
+                                <th class="col-permission" data-i18n="col.permission">Permission</th>
+                                <th class="col-enabled" data-i18n="col.enabled">Enabled</th>
+                                <th class="col-reason" data-i18n="col.reason">Reason</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tools-body">
+                            <tr><td colspan="7" class="loading"><div class="spinner"></div><span data-i18n="misc.loading">Loading...</span></td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Sources Tab: where tools come from, and where a new source is added -->
+<div id="tab-sources" class="tab-content" style="display: none;">
+    <div class="card-stack">
+    <div class="card" id="add-source-card" style="display: none;">
+        <div class="card-header">
+            <div>
+                <h2 data-i18n="register.title">Add a source</h2>
+                <p class="card-desc" data-i18n="register.desc">Connect a source, choose which of its tools to keep, then register them.</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" onclick="closeAddSource()" data-i18n="btn.close">Close</button>
+        </div>
+        <div class="card-body" id="register-body"></div>
+    </div>
+    <div class="card">
+        <div class="card-header">
+            <h2 class="card-title" data-i18n="tab.sources">Sources</h2>
+            <div class="flex gap-2">
+                <button class="btn btn-primary btn-sm" id="add-source-btn" onclick="openAddSource()" data-i18n="source.add">Add source</button>
+                <button class="btn btn-secondary btn-sm" onclick="refreshSources()" data-i18n="btn.refresh">Refresh</button>
+            </div>
+        </div>
+        <div class="card-body no-padding">
+            <div class="search-bar" style="padding: 16px 16px 0;">
+                <div class="search-input">
+                    <span class="search-icon">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <circle cx="11" cy="11" r="8"></circle>
+                            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                        </svg>
+                    </span>
+                    <input type="text" class="input" id="source-search" placeholder="Search sources..." data-i18n-placeholder="label.searchSources" oninput="filterSources()">
+                </div>
+                <select class="input select" id="source-namespace-filter" onchange="filterSources()">
+                    <option value="" data-i18n="filter.allNamespaces">All Namespaces</option>
+                </select>
+                <select class="input select" id="source-kind-filter" onchange="filterSources()">
+                    <option value="" data-i18n="filter.allKinds">All Kinds</option>
+                </select>
+                <select class="input select" id="source-status-filter" onchange="filterSources()">
+                    <option value="" data-i18n="filter.allStatus">All Status</option>
+                    <option value="applied" data-i18n="source.statusApplied">Applied</option>
+                    <option value="excluded" data-i18n="source.statusExcluded">Excluded</option>
+                    <option value="failed" data-i18n="source.statusFailed">Failed</option>
+                </select>
+                <button class="btn btn-secondary btn-sm" type="button" onclick="clearSourceFilters()" data-i18n="btn.resetFilters">Reset</button>
+            </div>
+            <div id="sources-body" style="padding: 16px;">
+                <div class="loading"><div class="spinner"></div><span data-i18n="misc.loading">Loading...</span></div>
+            </div>
+        </div>
+    </div>
+    </div>
+</div>
+
+<!-- Skills Tab -->
+<div id="tab-skills" class="tab-content" style="display: none;">
+    <div class="card-stack">
+        <div class="card">
+            <div class="card-header">
+                <div>
+                    <h2 class="card-title" data-i18n="skills.title">Agent Skills</h2>
+                    <p class="card-desc" data-i18n="skills.desc">Skills discovered from the standard roots and explicit registrations.</p>
+                </div>
+                <button class="btn btn-secondary btn-sm" onclick="refreshSkills()" data-i18n="btn.refresh">Refresh</button>
+            </div>
+            <div class="card-body">
+                <div id="skills-summary" class="text-muted" style="font-size: var(--text-small); margin-bottom: 12px;"></div>
+                <div id="skills-body">
+                    <div class="loading"><div class="spinner"></div><span data-i18n="misc.loading">Loading...</span></div>
+                </div>
+            </div>
+        </div>
+        <div class="card" id="skill-detail-card" style="display: none;">
+            <div class="card-header">
+                <div>
+                    <h2 class="card-title" id="skill-detail-title"></h2>
+                    <p class="card-desc" id="skill-detail-meta"></p>
+                </div>
+                <div class="flex gap-2">
+                    <button class="btn btn-primary btn-sm" id="skill-activate-btn" onclick="activateActiveSkill()" data-i18n="skills.activate">Activate</button>
+                    <button class="btn btn-secondary btn-sm" onclick="closeSkillDetail()" data-i18n="btn.close">Close</button>
+                </div>
+            </div>
+            <div class="card-body" id="skill-detail-body"></div>
+        </div>
+    </div>
+</div>
+
+<!-- Logs Tab -->
+<div id="tab-logs" class="tab-content" style="display: none;">
+    <div class="grid">
+        <!-- Log Stats -->
+        <div class="card grid-full">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="section.execStats">Execution Statistics</h2>
+            </div>
+            <div class="card-body" style="padding: 0;">
+                <div class="stats-grid" id="log-stats-grid">
+                    <div class="loading"><div class="spinner"></div><span data-i18n="misc.loading">Loading...</span></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Logs Table -->
+        <div class="card grid-full">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="section.execLogs">Execution Logs</h2>
+                <div class="flex gap-2">
+                    <button class="btn btn-secondary btn-sm" onclick="refreshLogs(); refreshLogStats()" data-i18n="btn.refresh">Refresh</button>
+                    <button class="btn btn-danger btn-sm" onclick="confirmClearLogs()" data-i18n="btn.clearLogs">Clear Logs</button>
+                </div>
+            </div>
+            <div class="card-body no-padding">
+                <div class="search-bar" style="padding: 16px 16px 0;">
+                    <div class="filter-group" style="flex: 1;">
+                        <input type="text" class="input" id="log-tool-filter" placeholder="Filter by tool..." data-i18n-placeholder="label.filterByTool" style="flex: 1;" onkeydown="if(event.key==='Enter'){event.preventDefault();refreshLogs();}">
+                        <select class="input select" id="log-status-filter">
+                            <option value="" data-i18n="filter.allStatus">All Status</option>
+                            <option value="success" data-i18n="log.success">Success</option>
+                            <option value="error" data-i18n="log.error">Error</option>
+                            <option value="timeout" data-i18n="log.timeout">Timeout</option>
+                            <option value="disabled" data-i18n="log.rejected">Rejected</option>
+                        </select>
+                        <select class="input select" id="log-outcome-filter">
+                            <option value="" data-i18n="log.anyOutcome">Any outcome</option>
+                            <option value="ok" data-i18n="log.success">Success</option>
+                            <option value="error" data-i18n="log.error">Error</option>
+                            <option value="busy" data-i18n="log.busy">Busy</option>
+                            <option value="denied" data-i18n="log.denied">Denied</option>
+                        </select>
+                        <input type="text" class="input" id="log-key-id-filter" placeholder="Key id" data-i18n-placeholder="log.keyId" autocomplete="off">
+                        <input type="text" class="input" id="log-key-label-filter" placeholder="Key label" data-i18n-placeholder="log.keyLabel" autocomplete="off">
+                        <input type="datetime-local" class="input" id="log-since-filter" title="Since" data-i18n-title="log.since">
+                        <input type="datetime-local" class="input" id="log-until-filter" title="Until" data-i18n-title="log.until">
+                        <label class="warning-filter-label">
+                            <input type="checkbox" id="log-warnings-filter">
+                            <span data-i18n="filter.hasWarnings">⚠ Warnings only</span>
+                        </label>
+                        <select class="input select" id="log-limit">
+                            <option value="50" data-i18n="log.last50">Last 50</option>
+                            <option value="100" selected data-i18n="log.last100">Last 100</option>
+                            <option value="500" data-i18n="log.last500">Last 500</option>
+                        </select>
+                        <button class="btn btn-primary btn-sm" onclick="refreshLogs()" data-i18n="btn.apply">Apply</button>
+                    </div>
+                </div>
+                <div class="table-container">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th style="width: 36px;"></th>
+                                <th data-i18n="col.timestamp">Timestamp</th>
+                                <th data-i18n="col.tool">Tool</th>
+                                <th data-i18n="col.principal">Principal</th>
+                                <th data-i18n="col.status">Status</th>
+                                <th data-i18n="col.duration">Duration</th>
+                            </tr>
+                        </thead>
+                        <tbody id="logs-body">
+                            <tr><td colspan="6" class="loading"><div class="spinner"></div><span data-i18n="misc.loading">Loading...</span></td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Settings Tab: registry settings, saved state and package info -->
+<div id="tab-settings" class="tab-content" style="display: none;">
+    <div class="grid">
+            <div class="card-body" style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+                <select id="schemeSwitcher" class="input select" onchange="setScheme(this.value)" title="Colour scheme" data-i18n-title="theme.scheme" style="width:auto;"><option value="paper" data-i18n="theme.paper">Paper</option><option value="slate" data-i18n="theme.slate">Slate</option></select>
+                <button class="btn btn-secondary btn-sm" id="modeToggle" onclick="toggleMode()" title="Toggle dark mode" data-i18n-title="theme.toggleMode">Toggle dark mode</button>
+            </div>
+        </div>
+        <div class="card" id="registry-settings-card"  style="display: none;">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="config.nameSep">Name Separator</h2>
+            </div>
+            <div class="card-body">
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <select id="name-sep-select" class="btn btn-secondary btn-sm" style="padding:4px 8px;cursor:pointer;">
+                        <option value="-" data-i18n="config.sepHyphen">- (hyphen)</option>
+                    </select>
+                    <button class="btn btn-primary btn-sm" onclick="saveNameSep()" data-i18n="btn.apply">Apply</button>
+                </div>
+                <p class="text-muted mt-2" style="font-size:var(--text-small);" data-i18n="config.nameSepHint">Separator between namespace and method name. Changing it renames every namespaced tool immediately.</p>
+            </div>
+        </div>
+
+        <div class="card" id="discovery-card">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="section.discovery">Tool Discovery</h2>
+                <span class="badge badge-neutral" id="discovery-state"></span>
+            </div>
+            <div class="card-body">
+                <p class="text-muted mb-4" id="discovery-hint" style="font-size: var(--text-body);"></p>
+                <p class="text-muted" id="discovery-deferred" style="font-size: var(--text-small); margin-bottom: 16px;"></p>
+                <div class="seg-control" id="discovery-mode" role="radiogroup" data-i18n-aria-label="discovery.modeLabel">
+                    <div data-mode="auto" onclick="setDiscoveryMode('auto')" data-i18n="discovery.modeAuto">Auto</div>
+                    <div data-mode="on" onclick="setDiscoveryMode('on')" data-i18n="discovery.modeOn">On</div>
+                    <div data-mode="off" onclick="setDiscoveryMode('off')" data-i18n="discovery.modeOff">Off</div>
+                </div>
+                <p class="text-muted mt-2" style="font-size: var(--text-small);" data-i18n="discovery.modeHint">Auto follows the deferred set: discovery turns on while a tool is deferred and off when the last one is not.</p>
+            </div>
+        </div>
+
+        <div class="card" id="config-card" style="display: none;">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="section.configFile">Config File</h2>
+            </div>
+            <div class="card-body" id="config-body">
+                <div class="loading"><div class="spinner"></div><span data-i18n="misc.loading">Loading...</span></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="section.exportState">Export State</h2>
+            </div>
+            <div class="card-body">
+                <p class="text-muted mb-4" style="font-size: var(--text-body);" data-i18n="state.exportDesc">Download the current state of disabled tools and namespaces as a JSON file.</p>
+                <button class="btn btn-primary btn-sm" onclick="exportState()" data-i18n="btn.downloadState">
+                    Download State
+                </button>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="section.importState">Import State</h2>
+            </div>
+            <div class="card-body">
+                <p class="text-muted mb-4" style="font-size: var(--text-body);" data-i18n="state.importDesc">Upload a previously exported state file to restore disabled tools and namespaces.</p>
+                <input type="file" id="import-file" accept=".json" style="display: none;" onchange="handleImportFile(event)">
+                <button class="btn btn-secondary btn-sm" onclick="document.getElementById('import-file').click()" data-i18n="btn.uploadState">
+                    Upload State
+                </button>
+            </div>
+        </div>
+
+        <div class="card" id="about-card">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="section.about">About</h2>
+            </div>
+            <div class="card-body" id="about-body">
+                <div class="loading"><div class="spinner"></div><span data-i18n="misc.loading">Loading...</span></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Permissions Tab -->
+<div id="tab-permissions" class="tab-content" style="display: none;">
+    <div class="card">
+        <div class="card-header">
+            <h2 class="card-title" data-i18n="section.permPolicy">Permission Policy</h2>
+            <button class="btn btn-secondary btn-sm" onclick="refreshPermissions()" data-i18n="btn.refresh">Refresh</button>
+        </div>
+        <div class="card-body" id="permissions-body">
+            <div class="loading"><div class="spinner"></div><span data-i18n="misc.loading">Loading...</span></div>
+        </div>
+    </div>
+</div>
+
+<!-- Schema Tab -->
+<div id="tab-schema" class="tab-content" style="display: none;">
+    <!-- Schema inner sub-tabs -->
+    <div class="schema-subtab-bar">
+        <button class="schema-subtab active" data-subtab="global" onclick="switchSchemaSubTab('global')" data-i18n="schema.subGlobal">Schema</button>
+        <button class="schema-subtab" id="schema-subtab-discover" data-subtab="discover" onclick="switchSchemaSubTab('discover')" data-i18n="schema.subDiscover">Discover Tools</button>
+    </div>
+    <!-- Global API schema sub-tab -->
+    <div id="schema-sub-global" class="schema-subcontent">
+        <div class="card">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="tab.schema">Schema</h2>
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <select id="schema-format-select" class="btn btn-secondary btn-sm" style="padding:4px 8px;cursor:pointer;" onchange="loadSchema(this.value)">
+                        <option value="chat_completions">chat_completions</option>
+                        <option value="open_responses">open_responses</option>
+                        <option value="messages">messages</option>
+                        <option value="google_generate">google_generate</option>
+                        <option value="google_interactions">google_interactions</option>
+                        <option value="rosetta_ir">rosetta_ir</option>
+                    </select>
+                    <button class="btn btn-secondary btn-sm" onclick="loadSchema(document.getElementById('schema-format-select').value)" data-i18n="btn.refresh">Refresh</button>
+                    <button class="btn btn-secondary btn-sm" onclick="copySchemaContent('schema-content')" data-i18n="btn.copy">Copy</button>
+                </div>
+            </div>
+            <div class="card-body">
+                <div id="schema-meta" style="margin-bottom:8px;font-size:var(--text-small);color:var(--text-muted);"></div>
+                <pre id="schema-content" style="background:var(--bg-sunken);color:var(--text-primary);border:1px solid var(--border);padding:16px;border-radius:var(--radius-sm);font-size:var(--text-small);overflow:auto;white-space:pre-wrap;font-family:var(--font-mono);max-height:70vh;"></pre>
+            </div>
+        </div>
+    </div>
+    <!-- Discover Tools sub-tab -->
+    <div id="schema-sub-discover" class="schema-subcontent" style="display:none;">
+        <div class="card">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="schema.subDiscover">Discover Tools</h2>
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <button class="btn btn-secondary btn-sm" onclick="loadDiscover()" data-i18n="btn.refresh">Refresh</button>
+                    <button class="btn btn-secondary btn-sm" onclick="copySchemaContent('discover-content')" data-i18n="btn.copy">Copy</button>
+                </div>
+            </div>
+            <div class="card-body">
+                <div id="discover-meta" style="margin-bottom:8px;font-size:var(--text-small);color:var(--text-muted);"></div>
+                <div id="discover-warnings"></div>
+                <pre id="discover-content" style="background:var(--bg-sunken);color:var(--text-primary);border:1px solid var(--border);padding:16px;border-radius:var(--radius-sm);font-size:var(--text-small);overflow:auto;white-space:pre-wrap;font-family:var(--font-mono);max-height:70vh;"></pre>
+            </div>
+        </div>
+    </div>
+
+            </div>
+
+            </main>
+        </div>
+    </div>
+
+</div>
+
+<!-- Tool Detail Modal -->
+<div class="detail-overlay" id="detail-overlay" onclick="closeDetailModal(event)">
+    <div class="detail-modal" onclick="event.stopPropagation()">
+        <div class="modal-header">
+            <h3 class="modal-title" id="detail-title" data-i18n="modal.toolDetail">Tool Details</h3>
+            <!-- Override actions sit next to the name: they change what the
+                 name advertises, so they belong where the operator looks first. -->
+            <div class="detail-actions" id="detail-actions"></div>
+            <button class="modal-close" onclick="closeDetailModal()">&times;</button>
+        </div>
+        <div id="detail-body"></div>
+    </div>
+</div>
+
+<!-- Modal -->
+<div class="modal-overlay" id="modal-overlay" onclick="closeModal(event)">
+    <div class="modal" onclick="event.stopPropagation()">
+        <div class="modal-header">
+            <h3 class="modal-title" id="modal-title" data-i18n="modal.title">Modal</h3>
+            <button class="modal-close" onclick="closeModal()">&times;</button>
+        </div>
+        <div class="modal-body" id="modal-body">
+            Modal content
+        </div>
+        <div class="modal-footer" id="modal-footer">
+            <button class="btn btn-secondary" onclick="closeModal()" data-i18n="btn.cancel">Cancel</button>
+            <button class="btn btn-primary" id="modal-confirm" data-i18n="btn.confirm">Confirm</button>
+        </div>
+    </div>
+</div>
+
+<!-- Toast Container -->
+    <div class="toast-container" id="toast-container"></div>
+
+    <script src="assets/js/core/state.js"></script>
+    <script src="assets/js/core/i18n.js"></script>
+    <script src="assets/js/core/auth.js"></script>
+    <script src="assets/js/core/api.js"></script>
+    <script src="assets/js/components/overlay.js"></script>
+    <script src="assets/js/core/ui.js"></script>
+    <script src="assets/js/core/theme.js"></script>
+    <script src="assets/js/core/extensions.js"></script>
+    <script src="assets/js/tabs/tools.js"></script>
+    <script src="assets/js/tabs/logs.js"></script>
+    <script src="assets/js/tabs/state.js"></script>
+    <script src="assets/js/tabs/permissions.js"></script>
+    <script src="assets/js/tabs/sources.js"></script>
+    <script src="assets/js/tabs/skills.js"></script>
+    <script src="assets/js/tabs/schema.js"></script>
+    <script src="assets/js/tabs/register.js"></script>
+    <script src="assets/js/core/init.js"></script>
+</body>
+</html>

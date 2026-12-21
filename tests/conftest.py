@@ -25,3 +25,30 @@ def _skip_outbound_screening(request, monkeypatch):
     from toolregistry_server.oauth import _outbound
 
     monkeypatch.setattr(_outbound, "screen_url", lambda url, **_: None)
+
+
+_PUBLIC_TEST_ADDRESS = "93.184.216.34"
+
+
+@pytest.fixture
+def stub_outbound_dns(monkeypatch):
+    """Make every host resolve to a public address for the admin panel tests.
+
+    Source registration resolves the host before it opens a connection; the
+    tests that use this fixture must not depend on real DNS.  Tests that
+    exercise the outbound policy patch ``_netpolicy._resolve`` themselves.
+    """
+    from toolregistry import _netpolicy
+
+    _netpolicy.clear_address_cache()
+
+    def _resolve(host, port):
+        return [_PUBLIC_TEST_ADDRESS]
+
+    async def _resolve_async(host, port, timeout=0):
+        return [_PUBLIC_TEST_ADDRESS]
+
+    monkeypatch.setattr(_netpolicy, "_resolve", _resolve)
+    monkeypatch.setattr(_netpolicy, "_resolve_async", _resolve_async)
+    yield
+    _netpolicy.clear_address_cache()
