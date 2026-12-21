@@ -125,11 +125,61 @@ Proposed merge: add the call form and served-schema block to the core detail
 modal; drop the Gateway table. `panel_tools.py` (`tool_detail`, `call_tool`) is
 reusable.
 
-## 7. Open decisions
+## 7. Decisions taken (supersede section 7 of the first audit)
 
-- D1: what `enable_admin` / `disable_admin` / `get_admin_info` do in core after the move: (a) remove, hub calls server instead; (b) keep as a lazy shim that imports `toolregistry_server.admin` and raises a clear ImportError without it; (c) keep core's copy for one deprecation cycle. Recommendation: (b), then (a) one minor release later.
-- D2: move `execution_log.py` out of `toolregistry.admin` (recommended: `toolregistry/execution_log.py`, keep a re-export).
-- D3: server's admin imports private core modules (`_netpolicy`, `_names`, `_async_runtime`, `_operation_id`); either promote them to public API or accept the coupling with the version floor.
-- D4: version floors and release order: core release (removal) must follow a server release that ships `toolregistry_server.admin`; hub tests need new import paths.
-- D5: the vendored `httpserver.py` is now duplicated in both packages (identical today, 2951 lines); core may drop its copy only if nothing else uses it.
-- D6: the two drift-prone copies of the admin code exist until core removes its own.
+1. Final state has no second admin copy. Core keeps only `ExecutionLog`, `ExecutionLogEntry`, `ExecutionStatus`, `warning_collector`, in a new top-level `toolregistry/execution_log.py`. `toolregistry.ExecutionLog` stays public. Core's `enable_admin` becomes a lazy shim.
+2. Core makes `qualified_tool_name` and `AsyncRuntime` public.
+3. Server imports the outbound policy from `toolregistry.netpolicy`.
+4. Core's vendored `httpserver.py` goes away with admin. Server uses only `toolregistry_server._vendor.httpserver`.
+
+## 8. Core-side change list (to apply in `toolregistry`; not done here)
+
+### Delete
+- `src/toolregistry/admin/` entirely, except what moves to `execution_log.py`: `__init__.py`, `auth.py`, `extensions.py`, `handlers.py`, `metrics.py`, `registration.py`, `server.py`, `source_hook.py`, `static.py`, `admin.html`, `css/`, `js/`.
+- `src/toolregistry/_vendor/httpserver.py` and its entry in `_vendor/zerodep.lock.json`. Check first: the only non-admin hit for `httpserver` in `src` is a comment in `_vendor/httpclient.py:3742`; the only test hit is the admin test `test_admin_trusted_proxies.py`. Nothing else imports it.
+- Tests that move to server (already copied here): `test_admin_auth_limiter`, `test_admin_extensions`, `test_admin_js`, `test_admin_registration`, `test_admin_server`, `test_admin_skills`, `test_admin_source_hook`, `test_admin_theme`, `test_admin_trusted_proxies`, `test_admin_typography`, `test_session_cookie`.
+- `examples/admin_demo.py` (or rewrite against `toolregistry_server.admin`).
+- Core docs for the panel in the `docs_en`/`docs_zh` worktrees (`docs/admin/*`, mentions of `enable_admin`) move to the server docs. Changelog entry in both languages.
+
+### Add
+- `src/toolregistry/execution_log.py`: the content of `admin/execution_log.py` unchanged (stdlib only).
+- Public names, exported from `toolregistry/__init__.py` and listed in `__all__`. These are the exact paths the server code assumes (see `src/toolregistry_server/admin/_core_api.py`, which falls back to the private modules until core ships them):
+  - `toolregistry.qualified_tool_name` (today `toolregistry._names.qualified_tool_name`)
+  - `toolregistry.AsyncRuntime` (today `toolregistry._async_runtime.AsyncRuntime`)
+  - `toolregistry.integrations.openapi.operation_id` (today private `_operation_id` in `integrations/openapi/integration.py`). This one was not in the decision list; the registration code calls it, so core needs to export it or the server keeps a private import. Needs confirmation.
+- `toolregistry.netpolicy` already exports every name the server uses: `PrivateAddressError`, `UnsafeAddressError`, `validate_outbound_url` (verified in `netpolicy.py` `__all__`).
+- Other core modules the server admin imports, all already public paths: `toolregistry.utils` (`ToolResultJSONEncoder`, `HttpClientConfig`, `OpenAPIPathError`), `toolregistry.permissions`, `toolregistry.config`, `toolregistry.skills`, `toolregistry.tool.ToolTag`, `toolregistry.llm.tool_calls.API_FORMATS`, `toolregistry.integrations.openapi.utils`, `toolregistry.integrations.mcp.client.MCPClient`.
+
+### The lazy shim (`_mixins/admin.py`)
+Keep `enable_admin`, `disable_admin`, `get_admin_info` with the same signatures. `enable_admin` imports `toolregistry_server.admin.AdminServer` inside the function and raises `ImportError("The admin panel moved to toolregistry-server; install it with: pip install toolregistry-server")` when missing. Type hints become `TYPE_CHECKING`-only `Any`. `AdminMixin` stays in `ToolRegistry`'s bases. Remove `AdminServer`, `AdminInfo`, `AdminExtension`, `ADMIN_EXTENSION_API`, `SourcePersistenceHook`, `TokenAuth`, `SessionCookie` and the other admin names from `toolregistry/__init__.py`; keep `ExecutionLog`, `ExecutionLogEntry`, `ExecutionStatus`, `warning_collector`.
+Consequence to confirm: `toolregistry.AdminServer` and friends disappear from the core namespace, a breaking change for any caller that imports them (the server tests did, and are already moved).
+
+### ExecutionLog move: import sites to repoint to `toolregistry.execution_log`
+- `_mixins/logging.py`: lines 8 and 52 (`from ..admin import ExecutionLog`).
+- `tool_registry.py`: `from .admin import ExecutionStatus` at 1088, 1145, 1409; `from .admin.execution_log import warning_collector` at 1263, 1354, 1514, 2035, 2064, 2135; `from .admin import ExecutionLogEntry` at 1843 (10 sites).
+- `__init__.py` lines 1-9 and 83-84.
+- Keep `toolregistry.admin.execution_log` only if a compatibility alias is wanted; the decision says no second copy, so drop it.
+- Tests: `test_execution_log.py` (lines 595-638) and `test_tool_registry.py:904` change import path; `test_openapi_path_security.py` lines 14 and 147 import `toolregistry.admin.registration` and must move to server.
+- Server code and tests that import `toolregistry.admin` for the log (`isolation.py:675`, `test_gateway_keys.py`, `test_key_enforcement.py`, `test_isolation.py`, `test_gateway_panel.py`, `test_admin_*`) can use `toolregistry.ExecutionLogEntry` / `ExecutionStatus` from the top-level package, which works today. Switch them once core ships `toolregistry.execution_log`; until then `toolregistry.admin.execution_log` is the only path.
+
+### Packaging
+- `pyproject.toml:111` `[tool.setuptools.package-data] "toolregistry.admin"`: remove. No `MANIFEST.in` exists.
+- `pyproject.toml` ruff/ty/complexipy excludes and `vendor-dir = "src/toolregistry/_vendor"` stay (other vendored modules remain).
+- Server `pyproject.toml` now ships `toolregistry_server.admin` assets (`admin.html`, `css/*.css`, `js/*.js`, `js/*/*.js`); done here.
+- Server version floor: `toolregistry>=0.20.1`. The server already works against current core. Once core ships the public names, raise the floor and delete `_core_api.py` fallbacks.
+
+### Hub changes (not done; hub must not be edited from here)
+- `src/toolregistry_hub/server/app.py:43-50`: `registry.enable_admin(...)` keeps working through the shim as long as `toolregistry-server` is installed (it already is a hub dependency). Preferably call `toolregistry_server.admin.AdminServer` directly.
+- `src/toolregistry_hub/server/admin_cli.py:209-240`: imports `toolregistry_server.ext.gateway.GatewayAdminExtension` and calls `registry.enable_admin(extensions=[...])`; same remark. Its `BoardAdminExtension` is unaffected (contract v1).
+- `tests/test_board_admin_ui_contract.py`: lines 32-35 import `toolregistry.admin` and `toolregistry.admin.extensions.prepare_extensions`; lines 85, 160 read `resources.files("toolregistry.admin")`; message at 249. Repoint to `toolregistry_server.admin`. Same applies to the server-side twin `tests/test_gateway_admin_ui_contract.py`, already repointed here.
+- Hub's `board/assets` CSS depends on the panel's `css/base.css` tokens, which now ship from `toolregistry_server.admin`.
+- Gateway Sources/Tools tabs no longer exist; any hub doc or test that names them needs updating.
+
+## 9. State of the server branch after the merge
+
+- Built-in Sources cards carry the declaration actions (edit, test, retry, refresh spec, authorize, remove, list tools) when the gateway extension is mounted; the editor is a modal with grouped 3-column fields and 36px controls. Code: `admin/js/tabs/declarations.js`.
+- Built-in tool detail modal gains the call tester (arguments, confirm, result, dangerous-tag warning).
+- Built-in Logs tab has outcome, key id, key label, since/until filters, a Principal column and the "execution logging is not enabled" message.
+- Gateway extension keeps only Keys, Clients, Frontends, Tunnel. Its `/ext/gateway/{sources,tools,logs}*` routes stay (the built-in UI calls them), so contract v1 is unchanged.
+- `panel_sources.py` and `panel_tools.py` are unchanged; `panel_logs.py` became `admin/log_query.py`.
+- Design-token CSS and grouped forms from the main checkout were re-applied to `ext/gateway/assets/gateway.css` and `main.js` (Keys, Frontends, Clients, Tunnel).
