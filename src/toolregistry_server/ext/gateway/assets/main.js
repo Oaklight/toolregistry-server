@@ -333,6 +333,27 @@ function onKeyDown(event) {
     renderKeys();
 }
 
+// A titled block of fields inside a form.  Every group lays its fields on the
+// same grid, so controls share one width and one height across the page.
+function group(titleKey, children, modifier) {
+    return el('div', { class: 'gw-group' + (modifier ? ' ' + modifier : '') }, [
+        titleKey ? el('h5', { class: 'gw-group-title', text: T(titleKey) }) : null,
+        ...children,
+    ]);
+}
+
+function actionsCell(actions) {
+    return el('td', {}, [el('div', { class: 'gw-actions' }, actions)]);
+}
+
+function field(labelKey, control, hintKey, extraClass) {
+    return el('label', { class: 'gw-field' + (extraClass ? ' ' + extraClass : '') }, [
+        el('span', { text: T(labelKey) }),
+        control,
+        hintKey ? el('small', { class: 'gw-hint', text: T(hintKey) }) : null,
+    ]);
+}
+
 // ---------------------------------------------------------------- keys
 
 function keyStatus(record) {
