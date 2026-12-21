@@ -24,10 +24,11 @@ from typing import Any
 
 import pytest
 
-pytest.importorskip("toolregistry.admin.extensions")
+pytest.importorskip("toolregistry_server.admin.extensions")
 
-from toolregistry import ADMIN_EXTENSION_API, AdminServer, ToolRegistry
+from toolregistry import ToolRegistry
 
+from toolregistry_server.admin import ADMIN_EXTENSION_API, AdminServer
 from toolregistry_server.ext.gateway import REQUIRES_API, GatewayAdminExtension
 
 

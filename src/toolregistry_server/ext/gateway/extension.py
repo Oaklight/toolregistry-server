@@ -1117,7 +1117,7 @@ def _first_param(params: Mapping[str, Any], name: str) -> str | None:
 
 def _callback_page(status: int, message: str) -> Any:
     """Return the static HTML page the OAuth callback answers with."""
-    from toolregistry._vendor.httpserver import Response
+    from toolregistry_server._vendor.httpserver import Response
 
     body = (
         "<!doctype html><html><head><meta charset='utf-8'>"

@@ -29,11 +29,10 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("toolregistry.admin.extensions")
+pytest.importorskip("toolregistry_server.admin.extensions")
 
-from toolregistry.admin import ADMIN_EXTENSION_API
-from toolregistry.admin.extensions import prepare_extensions
-
+from toolregistry_server.admin import ADMIN_EXTENSION_API
+from toolregistry_server.admin.extensions import prepare_extensions
 from toolregistry_server.ext.gateway import (
     REQUIRES_API,
     GatewayAdminExtension,
@@ -66,7 +65,7 @@ _LANG_EVENT_RE = re.compile(
 
 def _admin_resource(relative: str) -> str | None:
     """Return a shipped core admin file, or ``None`` when it is absent."""
-    resource = resources.files("toolregistry.admin")
+    resource = resources.files("toolregistry_server.admin")
     for part in relative.split("/"):
         resource = resource.joinpath(part)
     return resource.read_text(encoding="utf-8") if resource.is_file() else None
