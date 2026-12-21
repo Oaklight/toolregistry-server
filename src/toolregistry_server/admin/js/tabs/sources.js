@@ -117,6 +117,7 @@ function reconcileDeclarations(records, tools) {
 
 async function refreshSources() {
     try {
+        await gatewayAvailable();
         const [data, toolsData] = await Promise.all([
             api.getSources(),
             api.getTools().catch(() => ({ tools: [] })),
@@ -263,6 +264,7 @@ function renderDeclarations(body, records, configWritable) {
                         data-detail="${escapeHtml(record.detail || '')}"
                         data-namespace="${escapeHtml(namespace)}"
                         onclick="openRegisterFromSource(this)">${t('source.registerMore')}</button>
+                ${declarationActions(record, kind)}
             </div>
         </div>`;
     }).join('');
