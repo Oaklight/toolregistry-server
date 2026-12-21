@@ -234,7 +234,7 @@ def _seed_log(registry: ToolRegistry) -> None:
         ("files-remove_all", "success", {"key_id": None, "client_id": "operator"}),
         ("calc-subtract", "success", {}),
     ]
-    from toolregistry.admin import ExecutionLogEntry, ExecutionStatus
+    from toolregistry import ExecutionLogEntry, ExecutionStatus
 
     for index, (tool, status, metadata) in enumerate(rows):
         entry = ExecutionLogEntry.create(
@@ -330,7 +330,7 @@ class TestLogFilters:
     def test_busy_and_denied_select_the_recorded_outcome(self, registry, panel) -> None:
         """#255 records busy/denied entries with the real outcome in metadata."""
         registry.enable_logging()
-        from toolregistry.admin import ExecutionLogEntry, ExecutionStatus
+        from toolregistry import ExecutionLogEntry, ExecutionStatus
 
         log = registry.get_execution_log()
         assert log is not None
@@ -430,7 +430,7 @@ class TestLogFilters:
     ) -> None:
         """#255 writes both metadata keys; only a non-null client_id attributes."""
         registry.enable_logging()
-        from toolregistry.admin import ExecutionLogEntry, ExecutionStatus
+        from toolregistry import ExecutionLogEntry, ExecutionStatus
 
         log = registry.get_execution_log()
         assert log is not None

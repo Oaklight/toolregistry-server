@@ -39,7 +39,7 @@ from toolregistry_server.ext.gateway import (
 )
 
 #: Extension names and nav group keys share the documented core rule
-#: (``toolregistry.admin.extensions._NAME_RE``).
+#: (``toolregistry_server.admin.extensions._NAME_RE``).
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 #: URL prefix of every extension asset, relative to the panel root.
@@ -243,7 +243,7 @@ def test_gateway_css_uses_only_tokens_core_defines() -> None:
     core_css = _read_core_css()
     if core_css is None:
         pytest.skip(
-            "installed toolregistry.admin ships no css/ or assets/css/; "
+            "installed toolregistry-server ships no css/ or assets/css/; "
             "the core CSS token contract postdates this core"
         )
     assert core_css is not None  # narrowed for type checkers

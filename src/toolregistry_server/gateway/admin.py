@@ -503,7 +503,7 @@ class SourceManagerHook:
         """Apply *change* through the manager and return its status record.
 
         Args:
-            change: A ``toolregistry.admin.source_hook.SourceChange``.
+            change: A ``toolregistry_server.admin.source_hook.SourceChange``.
 
         Returns:
             The affected source's status record.

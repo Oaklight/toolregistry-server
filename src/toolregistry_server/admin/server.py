@@ -232,13 +232,13 @@ class AdminServer:
             extensions: Admin panel extensions to mount.  Each one is
                 validated and has its routes registered before the listener
                 starts; a contract violation raises
-                :class:`~toolregistry.admin.extensions.AdminExtensionError`
+                :class:`~toolregistry_server.admin.extensions.AdminExtensionError`
                 naming the extension.  Defaults to no extensions.
             source_hook: Optional persistence and status hook for tool
                 sources.  The panel hands every registered source to it and
                 exposes its records in ``GET /api/sources``; without one the
                 response shapes are unchanged and nothing is persisted.  See
-                :class:`~toolregistry.admin.source_hook.SourcePersistenceHook`.
+                :class:`~toolregistry_server.admin.source_hook.SourcePersistenceHook`.
             trusted_proxies: Addresses or CIDR ranges of reverse proxies
                 whose ``X-Forwarded-For`` header is trusted for the
                 authentication throttle key.  The header is walked right to

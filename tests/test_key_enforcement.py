@@ -1328,7 +1328,7 @@ def test_httpserver_applies_the_process_permission_policy(httpserver, table, sto
 async def test_mcp_call_is_recorded_with_attribution(
     table, store, resolver, monkeypatch
 ):
-    from toolregistry.admin import ExecutionStatus
+    from toolregistry import ExecutionStatus
 
     from toolregistry_server.adapters.mcp import MCPAdapter
 
@@ -1461,7 +1461,7 @@ def _teapot_table() -> RouteTable:
 
 
 def test_a_handler_raised_http_exception_is_recorded_on_fastapi(store, resolver):
-    from toolregistry.admin import ExecutionStatus
+    from toolregistry import ExecutionStatus
 
     table = _teapot_table()
     table.registry.enable_logging()
@@ -1483,7 +1483,7 @@ def test_a_handler_raised_http_exception_is_recorded_on_fastapi(store, resolver)
 
 
 def test_a_handler_raised_http_exception_is_recorded_on_httpserver(tmp_path):
-    from toolregistry.admin import ExecutionStatus
+    from toolregistry import ExecutionStatus
 
     from toolregistry_server.keystore import ApiKeyStore, PrincipalResolver
 
@@ -1516,7 +1516,7 @@ def test_a_handler_raised_http_exception_is_recorded_on_httpserver(tmp_path):
 
 
 def test_openapi_call_is_recorded_with_attribution(table, store, resolver):
-    from toolregistry.admin import ExecutionStatus
+    from toolregistry import ExecutionStatus
 
     created = store.create("bot", {"namespaces": ["alpha"]})
     table.registry.enable_logging()
@@ -1537,7 +1537,7 @@ def test_openapi_call_is_recorded_with_attribution(table, store, resolver):
 
 
 def test_httpserver_call_is_recorded_with_attribution(httpserver, table, store):
-    from toolregistry.admin import ExecutionStatus
+    from toolregistry import ExecutionStatus
 
     url, _ = httpserver
     created = store.create("bot", {"namespaces": ["alpha"]})

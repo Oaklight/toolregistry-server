@@ -672,7 +672,7 @@ def record_tool_call(
         }
         if resolved in ("busy", "denied"):
             metadata["outcome"] = resolved
-        from toolregistry.admin import ExecutionLogEntry, ExecutionStatus
+        from toolregistry import ExecutionLogEntry, ExecutionStatus
 
         log.add(
             ExecutionLogEntry.create(

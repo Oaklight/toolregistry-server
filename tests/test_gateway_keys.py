@@ -374,7 +374,7 @@ def test_httpserver_gateway_is_scoped(table, key_store):
 
 @pytest.mark.asyncio
 async def test_gateway_openapi_call_is_recorded_with_attribution(table, key_store):
-    from toolregistry.admin import ExecutionStatus
+    from toolregistry import ExecutionStatus
 
     store, keys_db = key_store
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
