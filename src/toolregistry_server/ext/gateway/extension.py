@@ -25,6 +25,9 @@ tests can supply fakes:
   supplies this rather than the extension guessing it.
 * ``clients`` — the per-client call budget (#145), or any object with the
   same ``snapshot`` method.  It supplies the Clients page counters.
+* ``connectivity`` — the gateway's read-only connectivity status, or any
+  object with the same ``connectivity_status`` method.  It supplies the
+  Tunnel page.
 
 A missing collaborator answers 503 for its pages and leaves the others
 working.
@@ -180,6 +183,13 @@ class ClientControl(Protocol):
 
     def snapshot(self) -> Sequence[Mapping[str, Any]]:
         """Return one counter record per client seen."""
+
+
+class ConnectivityControl(Protocol):
+    """The read-only tunnel status the Tunnel page reads."""
+
+    def connectivity_status(self) -> Mapping[str, Any]:
+        """Return ``provider``, ``status``, ``origin`` and ``error``."""
 
 
 class _BadRequest(Exception):
@@ -445,6 +455,8 @@ class GatewayAdminExtension:
             ``sources.add`` accepts.  Required together with ``sources``.
         clients: Per-client call budget (#145), or ``None`` to answer 503
             for the Clients page.
+        connectivity: Read-only connectivity status, or ``None`` to answer
+            503 for the Tunnel page.
         operator_tokens: Static bearer tokens from ``--tokens`` or
             ``API_BEARER_TOKEN``.  They are listed read-only on the Keys page,
             and their secret is never returned.
@@ -472,6 +484,7 @@ class GatewayAdminExtension:
         sources: SourceControl | None = None,
         parse_source: Callable[[Mapping[str, Any]], Any] | None = None,
         clients: ClientControl | None = None,
+        connectivity: ConnectivityControl | None = None,
         route_table: Any | None = None,
         allow_private_hosts: bool = False,
         operator_tokens: Sequence[str] = (),
@@ -484,6 +497,7 @@ class GatewayAdminExtension:
         self._sources = sources
         self._parse_source = parse_source
         self._clients = clients
+        self._connectivity = connectivity
         self._route_table = route_table
         self._allow_private_hosts = allow_private_hosts
         # Static credentials from --tokens or API_BEARER_TOKEN keep full
@@ -525,6 +539,7 @@ class GatewayAdminExtension:
         ctx.post("/tools/<path:name>/call", self.call_tool)
         ctx.get("/logs", self.list_logs)
         ctx.get("/logs/stats", self.log_stats)
+        ctx.get("/connectivity", self.get_connectivity)
 
     # ---- collaborators ---------------------------------------------------
 
@@ -1041,6 +1056,19 @@ class GatewayAdminExtension:
         }
 
     # ---- logs ------------------------------------------------------------
+
+    @_guard
+    def get_connectivity(self, request: Any) -> dict[str, Any]:
+        """Return the read-only connectivity exposure status.
+
+        Exposure is configured when the server starts; this route never
+        starts or stops a tunnel.
+        """
+        control = self._require(self._connectivity, "connectivity status")
+        status = control.connectivity_status()
+        if not isinstance(status, Mapping):
+            raise ValueError("connectivity status must be a mapping")
+        return {"connectivity": dict(status)}
 
     def _execution_log(self) -> Any:
         """Return the registry's execution log, or refuse the request."""

@@ -271,3 +271,12 @@ def test_gateway_css_uses_only_tokens_core_defines() -> None:
         f"define in {', '.join(core_files)}: {sorted(missing)}. "
         "Add the token to core, or give the gateway declaration a fallback."
     )
+
+
+def test_gateway_js_ships_the_tunnel_tab() -> None:
+    """The panel exposes the read-only Tunnel page backed by /connectivity."""
+    main_js = _read_gateway_asset("main.js")
+
+    assert "'gw.tab.tunnel'" in main_js
+    assert "'/connectivity'" in main_js
+    assert "gw.tunnel.readOnly" in main_js

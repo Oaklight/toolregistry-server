@@ -225,6 +225,21 @@ class FakeFrontends:
         return {**record, "persisted": True, "warning": None}
 
 
+class FakeConnectivity:
+    """The read-only tunnel status surface the Tunnel page reads."""
+
+    def __init__(self) -> None:
+        self.record = {
+            "provider": "cloudflare_quick",
+            "status": "active",
+            "origin": "https://demo.trycloudflare.com",
+            "error": None,
+        }
+
+    def connectivity_status(self) -> Mapping[str, Any]:
+        return dict(self.record)
+
+
 @dataclasses.dataclass
 class FakeEntry:
     """Stand-in for #185's SourceEntry."""
@@ -349,6 +364,7 @@ def host():
         sources=FakeSources(),
         parse_source=lambda payload: payload,
         clients=FakeClients(),
+        connectivity=FakeConnectivity(),
     )
     admin = AdminServer(ToolRegistry(), port=0, extensions=[extension])
     info = admin.start()
@@ -933,13 +949,39 @@ class TestSources:
         assert status == 404
 
 
+class TestConnectivity:
+    def test_reads_the_current_status(self, host) -> None:
+        status, body, _ = _request(f"{host.url}/ext/gateway/connectivity")
+        assert status == 200
+        assert json.loads(body) == {
+            "connectivity": {
+                "provider": "cloudflare_quick",
+                "status": "active",
+                "origin": "https://demo.trycloudflare.com",
+                "error": None,
+            }
+        }
+
+    def test_route_is_read_only(self, host) -> None:
+        status, _, _ = _request(
+            f"{host.url}/ext/gateway/connectivity", method="POST", data={}
+        )
+        assert status in (404, 405)
+
+
 class TestMissingCollaborators:
     def test_pages_answer_503_without_their_collaborator(self) -> None:
         extension = GatewayAdminExtension()
         admin = AdminServer(ToolRegistry(), port=0, extensions=[extension])
         info = admin.start()
         try:
-            for path in ("/keys", "/clients", "/frontends", "/sources"):
+            for path in (
+                "/keys",
+                "/clients",
+                "/frontends",
+                "/sources",
+                "/connectivity",
+            ):
                 status, body, _ = _request(f"{info.url}/ext/gateway{path}")
                 assert status == 503
                 assert "no " in json.loads(body)["message"]

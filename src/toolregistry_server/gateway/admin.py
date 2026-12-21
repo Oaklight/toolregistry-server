@@ -623,6 +623,7 @@ class GatewayAdminHost:
             sources=self._source_manager,
             parse_source=parse_source_payload,
             clients=self._client_limiter,
+            connectivity=self._frontends,
             route_table=self._route_table,
             allow_private_hosts=self._allow_private_hosts,
             operator_tokens=self._operator_tokens,
