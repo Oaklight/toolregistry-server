@@ -16,7 +16,7 @@ TCP 监听（不能使用 `--socket`），以及至少一种认证方式（`--to
 | 提供者 | 公开源 | 说明 |
 |--------|--------|------|
 | `none` | - | 默认；仅本地监听 |
-| `cloudflare_quick` | 临时的 `https://*.trycloudflare.com` | 执行 `cloudflared tunnel --url`；每次启动 URL 都会变化。由于绑定前无法得知源，不能与 OAuth 同时使用 |
+| `cloudflare_quick` | 临时的 `https://*.trycloudflare.com` | 执行 `cloudflared tunnel --url`；每次启动 URL 都会变化。由于绑定前无法得知源，不能与 OAuth 同时使用。启用 `--connectivity-fallback` 的 `cloudflare_auth` 同样不能使用 OAuth，因为租约冲突可能切换到动态的 quick 源 |
 | `cloudflare_auth` | 固定的 `https://<hostname>` | 执行 `cloudflared tunnel run --token`；hostname 路由在 Cloudflare 控制台配置。绑定前即可得知源，因此 `--server-url` 与 OAuth audience 可据此推导 |
 | `reverse_tunnel` | 配置的 `public_origin` | 把已有入站隧道的本地入口端口转发到网关实际绑定端口；外部隧道本身不由本服务器管理 |
 
