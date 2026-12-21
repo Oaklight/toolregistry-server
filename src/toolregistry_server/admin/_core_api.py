@@ -26,4 +26,14 @@ except ImportError:  # core predates the public name
         _operation_id as operation_id,
     )
 
-__all__ = ["AsyncRuntime", "operation_id", "qualified_tool_name"]
+try:
+    from toolregistry.execution_log import warning_collector
+except ImportError:  # core predates the top-level execution_log module
+    from toolregistry.admin.execution_log import warning_collector
+
+__all__ = [
+    "AsyncRuntime",
+    "operation_id",
+    "qualified_tool_name",
+    "warning_collector",
+]

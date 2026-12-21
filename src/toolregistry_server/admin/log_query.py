@@ -222,7 +222,7 @@ def principal_view(entry: Any) -> dict[str, Any]:
     attribution, because ``key_id`` is present-but-null on every entry.
 
     Args:
-        entry: One :class:`~toolregistry.admin.ExecutionLogEntry`.
+        entry: One :class:`~toolregistry.ExecutionLogEntry`.
 
     Returns:
         ``{"key_id": ..., "label": ...}``.

@@ -429,7 +429,7 @@ class TestExecutionLogWiring:
             assert usage.denied == 1
 
     def test_a_successful_call_keeps_the_identity_out_of_arguments(self, table):
-        from toolregistry.admin import ExecutionStatus
+        from toolregistry import ExecutionStatus
 
         table.registry.enable_logging()
         record_tool_call(
@@ -452,7 +452,7 @@ class TestExecutionLogWiring:
         }
 
     def test_a_failed_call_records_the_error_and_a_null_identity(self, table):
-        from toolregistry.admin import ExecutionStatus
+        from toolregistry import ExecutionStatus
 
         table.registry.enable_logging()
         record_tool_call(

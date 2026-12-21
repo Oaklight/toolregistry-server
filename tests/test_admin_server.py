@@ -1231,9 +1231,9 @@ class TestToolRegistryAdminIntegration:
 
         try:
             info = registry.enable_admin(port=18087)
-            from toolregistry.admin import AdminInfo as CoreAdminInfo
+            from toolregistry_server.admin import AdminInfo
 
-            assert isinstance(info, CoreAdminInfo)
+            assert isinstance(info, AdminInfo)
             assert info.port == 18087
             assert registry.get_admin_info() is not None
         finally:

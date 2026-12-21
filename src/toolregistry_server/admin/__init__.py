@@ -1,18 +1,15 @@
 """Admin panel service for toolregistry-server.
 
-Copied from ``toolregistry.admin``; the execution log stays in core.
+The admin panel moved here from ``toolregistry.admin``; the execution log
+stays in core.
 
 This module provides administrative functionality for the ToolRegistry,
 including execution logging, monitoring capabilities, and an HTTP admin panel.
 """
 
-from toolregistry.admin.execution_log import (
-    ExecutionLog,
-    ExecutionLogEntry,
-    ExecutionStatus,
-    warning_collector,
-)
+from toolregistry import ExecutionLog, ExecutionLogEntry, ExecutionStatus
 
+from ._core_api import warning_collector
 from .auth import SessionCookie, TokenAuth
 from .extensions import (
     ADMIN_EXTENSION_API,
