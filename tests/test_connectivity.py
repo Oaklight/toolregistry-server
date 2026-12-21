@@ -436,56 +436,76 @@ class TestCloudflareJump:
         options.update(extra)
         return ConnectivityConfig("cloudflare_quick", options)
 
-    def test_proxy_option_sets_cloudflared_env(self, tmp_path, monkeypatch):
+    def test_proxy_option_routes_through_edge_relay(self, tmp_path, monkeypatch):
         seen: dict[str, Any] = {}
+        provisioned: dict[str, Any] = {}
 
         def fake_spawn(argv, *, env=None):
             seen["argv"] = argv
             seen["env"] = env
-            return FakeProcess(["https://proxy.trycloudflare.com"], exit_code=None)
+            return FakeProcess(["Registered tunnel connection"], exit_code=None)
+
+        def fake_provision(transport, timeout):
+            provisioned["transport"] = transport
+            provisioned["timeout"] = timeout
+            return "provisioned-token", "https://proxy.trycloudflare.com"
 
         monkeypatch.setattr(cloudflare, "_spawn_process", fake_spawn)
+        monkeypatch.setattr(cloudflare, "provision_quick_tunnel", fake_provision)
         provider = create_provider(
             self._config(tmp_path, proxy="socks5h://127.0.0.1:1080")
         )
         exposure = provider.start(host="127.0.0.1", port=9000)
 
         assert exposure.origin == "https://proxy.trycloudflare.com"
+        assert provisioned["transport"].active is True
+        assert provisioned["timeout"] == 1.0
         argv = seen["argv"]
         assert argv[argv.index("--protocol") + 1] == "http2"
+        assert argv.count("--edge") == 4
+        assert "--no-prechecks" in argv
+        assert argv[argv.index("run") + 1 :] == ["--url", "http://127.0.0.1:9000"]
         env = seen["env"]
         assert env is not None
-        for key in (
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-        ):
-            assert env[key] == "socks5h://127.0.0.1:1080"
-        assert env["NO_PROXY"] == "127.0.0.1,localhost,::1"
-        assert env["no_proxy"] == "127.0.0.1,localhost,::1"
+        assert env["TUNNEL_TOKEN"] == "provisioned-token"
+        assert "HTTPS_PROXY" not in env
+        edge_ports = [
+            int(argv[index + 1].rsplit(":", 1)[1])
+            for index, item in enumerate(argv)
+            if item == "--edge"
+        ]
         exposure.stop()
+        assert seen["argv"] is argv
+        for port in edge_ports:
+            with pytest.raises(OSError):
+                socket.create_connection(("127.0.0.1", port), timeout=0.3).close()
 
-    def test_direct_quick_construction_validates_before_transport(
-        self, tmp_path, monkeypatch
-    ):
+    def test_direct_quick_construction_with_proxy(self, tmp_path, monkeypatch):
         seen: dict[str, Any] = {}
 
         def fake_spawn(argv, *, env=None):
             seen["argv"] = argv
             seen["env"] = env
-            return FakeProcess(["https://direct.trycloudflare.com"], exit_code=None)
+            return FakeProcess(["Registered tunnel connection"], exit_code=None)
 
         monkeypatch.setattr(cloudflare, "_spawn_process", fake_spawn)
+        monkeypatch.setattr(
+            cloudflare,
+            "provision_quick_tunnel",
+            lambda transport, timeout: (
+                "direct-token",
+                "https://direct.trycloudflare.com",
+            ),
+        )
         provider = cloudflare.CloudflareQuickProvider(
             {"binary": _binary(tmp_path), "proxy": "http://127.0.0.1:3128"}
         )
         exposure = provider.start(host="127.0.0.1", port=9000)
-        assert seen["env"]["HTTPS_PROXY"] == "http://127.0.0.1:3128"
+        assert exposure.origin == "https://direct.trycloudflare.com"
+        assert seen["env"]["TUNNEL_TOKEN"] == "direct-token"
         argv = seen["argv"]
         assert argv[argv.index("--protocol") + 1] == "http2"
+        assert "--edge" in argv
         exposure.stop()
 
     def test_socks_scheme_is_normalised(self):
@@ -501,7 +521,7 @@ class TestCloudflareJump:
         cloud_calls: list[tuple[list[str], dict[str, str] | None]] = []
         ssh_process = FakeProcess([], exit_code=None, pid=1111)
         cloud_process = FakeProcess(
-            ["https://jump.trycloudflare.com"], exit_code=None, pid=2222
+            ["Registered tunnel connection"], exit_code=None, pid=2222
         )
 
         def fake_spawn(argv, *, env=None):
@@ -524,6 +544,14 @@ class TestCloudflareJump:
         monkeypatch.setattr(cloudflare, "resolve_ssh", lambda: "/usr/bin/ssh")
         monkeypatch.setattr(cloudflare, "_wait_for_socks", fake_wait_socks)
         monkeypatch.setattr(cloudflare, "_spawn_process", fake_spawn)
+        monkeypatch.setattr(
+            cloudflare,
+            "provision_quick_tunnel",
+            lambda transport, timeout: (
+                "jump-token",
+                "https://jump.trycloudflare.com",
+            ),
+        )
         provider = create_provider(
             self._config(
                 tmp_path,
@@ -564,12 +592,12 @@ class TestCloudflareJump:
         assert waited["timeout"] == 5.0
         assert waited["provider_name"] == "cloudflare_quick"
         argv, env = cloud_calls[0]
-        assert argv[1:3] == ["tunnel", "--url"]
         assert argv[argv.index("--protocol") + 1] == "http2"
+        assert argv.count("--edge") == 4
+        assert argv[argv.index("run") + 1 :] == ["--url", "http://127.0.0.1:9000"]
         assert env is not None
-        assert env["HTTPS_PROXY"] == f"socks5h://127.0.0.1:{socks_port}"
-        assert env["ALL_PROXY"] == f"socks5h://127.0.0.1:{socks_port}"
-        assert env["NO_PROXY"] == "127.0.0.1,localhost,::1"
+        assert env["TUNNEL_TOKEN"] == "jump-token"
+        assert "HTTPS_PROXY" not in env
 
         exposure.stop()
         assert cloud_process.terminated is True
@@ -834,10 +862,12 @@ class TestCloudflareAuth:
         config = self._config(tmp_path, proxy="http://127.0.0.1:3128")
         provider = create_provider(config)
         exposure = provider.start(host="127.0.0.1", port=9000)
-        assert seen["env"]["HTTPS_PROXY"] == "http://127.0.0.1:3128"
         assert seen["env"]["TUNNEL_TOKEN"] == config.options["token"]
+        assert "HTTPS_PROXY" not in seen["env"]
         argv = seen["argv"]
         assert argv[argv.index("--protocol") + 1] == "http2"
+        assert argv.count("--edge") == 4
+        assert "--no-prechecks" in argv
         lease_dir = Path(config.options["coord_dir"])
         assert len(list(lease_dir.glob("*.json"))) == 2
         exposure.stop()

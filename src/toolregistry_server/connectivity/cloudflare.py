@@ -27,7 +27,6 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import urlparse
@@ -37,6 +36,12 @@ from .errors import ConnectivityError
 from .lease import TunnelLease
 from .models import Exposure
 from .provider import ConnectivityProvider, register_provider
+from .transport import (
+    EdgeRelay,
+    TunnelTransport,
+    parse_proxy_endpoint,
+    provision_quick_tunnel,
+)
 
 _QUICK_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com", re.IGNORECASE)
 _REGISTERED_RE = re.compile(r"Registered tunnel connection", re.IGNORECASE)
@@ -48,16 +53,6 @@ DEFAULT_SSH_PORT = 22
 DEFAULT_SSH_TIMEOUT = 15.0
 
 _PROCESS_STOP_TIMEOUT = 5.0
-_LOOPBACK_NO_PROXY = "127.0.0.1,localhost,::1"
-
-
-@dataclass
-class _Transport:
-    """Environment and cleanup for an optional outbound proxy transport."""
-
-    env: dict[str, str] | None = None
-    stop: Callable[[], None] = field(default_factory=lambda: lambda: None)
-    is_alive: Callable[[], bool] | None = None
 
 
 def _normalise_proxy_url(raw: Any) -> str:
@@ -108,27 +103,6 @@ def _positive_float(value: Any, default: float, option: str) -> float:
     if not float(value) > 0:
         raise ValueError(f"{option} must be greater than zero")
     return float(value)
-
-
-def _proxy_env(proxy_url: str) -> dict[str, str]:
-    """Return a child environment that routes cloudflared via *proxy_url*."""
-    env = dict(os.environ)
-    for key in (
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    ):
-        env.pop(key, None)
-    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
-        env[key] = proxy_url
-    for key in ("http_proxy", "https_proxy", "all_proxy"):
-        env[key] = proxy_url
-    env["NO_PROXY"] = _LOOPBACK_NO_PROXY
-    env["no_proxy"] = _LOOPBACK_NO_PROXY
-    return env
 
 
 def _free_local_port() -> int:
@@ -551,12 +525,12 @@ class _CloudflareBase(ConnectivityProvider):
         if not self._ready:
             self.validate()
 
-    def _prepare_transport(self) -> _Transport:
+    def _prepare_transport(self) -> TunnelTransport:
         """Start the configured proxy or SSH SOCKS jump transport."""
         if self._proxy_url is not None:
-            return _Transport(env=_proxy_env(self._proxy_url))
+            return TunnelTransport(dialer=parse_proxy_endpoint(self._proxy_url))
         if self._ssh_jump is None:
-            return _Transport()
+            return TunnelTransport()
         socks_port = _free_local_port()
         argv = [
             self._ssh_binary,
@@ -594,10 +568,63 @@ class _CloudflareBase(ConnectivityProvider):
         self.status(
             f"ssh jump {self._ssh_jump} ready on socks5h://127.0.0.1:{socks_port}"
         )
-        return _Transport(
-            env=_proxy_env(f"socks5h://127.0.0.1:{socks_port}"),
-            stop=lambda: _terminate_process(ssh_process),
-            is_alive=lambda: ssh_process.poll() is None,
+        return TunnelTransport(
+            dialer=parse_proxy_endpoint(f"socks5h://127.0.0.1:{socks_port}"),
+            stop_extra=lambda: _terminate_process(ssh_process),
+            alive_extra=lambda: ssh_process.poll() is None,
+        )
+
+    def _start_edge_relay(
+        self, transport: TunnelTransport
+    ) -> tuple[EdgeRelay | None, list[str]]:
+        """Start local edge relays for *transport* and return cloudflared flags."""
+        if not transport.active:
+            return None, []
+        relay = EdgeRelay(transport)
+        try:
+            addresses = relay.start()
+        except OSError as exc:
+            raise ConnectivityError(f"could not start local edge relay: {exc}") from exc
+        edge_args: list[str] = ["--no-prechecks"]
+        for address in addresses:
+            edge_args.extend(["--edge", address])
+        return relay, edge_args
+
+    def _exposure(
+        self,
+        process: Any,
+        origin: str,
+        transport: TunnelTransport,
+        relay: EdgeRelay | None,
+    ) -> Exposure:
+        """Build the exposure lifecycle for a started tunnel process."""
+        stopped = False
+
+        def stop() -> None:
+            nonlocal stopped
+            if stopped:
+                return
+            stopped = True
+            try:
+                _terminate_process(process)
+            finally:
+                try:
+                    if relay is not None:
+                        relay.stop()
+                finally:
+                    transport.stop()
+
+        def alive() -> bool:
+            if process.poll() is not None:
+                return False
+            return transport.is_alive()
+
+        self.status(f"{self.name} tunnel ready at {origin}")
+        return Exposure(
+            provider=self.name,
+            origin=origin,
+            stop=stop,
+            is_alive=alive,
         )
 
     def _start_cloudflared(
@@ -610,8 +637,9 @@ class _CloudflareBase(ConnectivityProvider):
     ) -> tuple[Any, str]:
         """Spawn ``cloudflared`` with the auto -> http2 protocol fallback.
 
-        When a proxy or SSH jump transport is active, HTTP/2 is forced:
-        QUIC uses UDP and bypasses HTTP proxy settings.
+        When a proxy or SSH jump transport is active, HTTP/2 is forced and
+        the caller routes edge traffic through local relays: QUIC uses UDP
+        and cannot traverse the transport.
         """
         self._ensure_validated()
         last_error: ConnectivityError | None = None
@@ -620,9 +648,9 @@ class _CloudflareBase(ConnectivityProvider):
             argv = [self._binary, *build_args(protocol)]
             try:
                 process = (
-                    _spawn_process(argv)
-                    if env is None
-                    else _spawn_process(argv, env=env)
+                    _spawn_process(argv, env=env)
+                    if env is not None
+                    else _spawn_process(argv)
                 )
             except OSError as exc:
                 raise ConnectivityError(
@@ -666,8 +694,30 @@ class CloudflareQuickProvider(_CloudflareBase):
             ``https://*.trycloudflare.com`` URL.
         """
         self._ensure_validated()
-        target = _target_host(host)
-        target_address = _format_host_port(target, port)
+        target_address = _format_host_port(_target_host(host), port)
+        transport = self._prepare_transport()
+        relay: EdgeRelay | None = None
+        try:
+            if transport.active:
+                relay, edge_args = self._start_edge_relay(transport)
+                token, origin = provision_quick_tunnel(transport, self._timeout)
+                process = self._start_quick_with_token(target_address, edge_args, token)
+            else:
+                process, origin = self._start_cloudflared(
+                    self._quick_args(target_address, []), _QUICK_URL_RE
+                )
+        except BaseException:
+            if relay is not None:
+                relay.stop()
+            transport.stop()
+            raise
+        return self._exposure(process, origin, transport, relay)
+
+    @staticmethod
+    def _quick_args(
+        target_address: str, edge_args: list[str]
+    ) -> Callable[[str], list[str]]:
+        """Return the argument builder for a ``cloudflared`` quick tunnel."""
 
         def build_args(protocol: str) -> list[str]:
             return [
@@ -677,43 +727,37 @@ class CloudflareQuickProvider(_CloudflareBase):
                 "--protocol",
                 protocol,
                 "--no-autoupdate",
+                *edge_args,
             ]
 
-        transport = self._prepare_transport()
-        try:
-            process, origin = self._start_cloudflared(
-                build_args,
-                _QUICK_URL_RE,
-                env=transport.env,
-                force_http2=transport.env is not None,
-            )
-        except BaseException:
-            transport.stop()
-            raise
-        stopped = False
+        return build_args
 
-        def stop() -> None:
-            nonlocal stopped
-            if stopped:
-                return
-            stopped = True
-            try:
-                _terminate_process(process)
-            finally:
-                transport.stop()
+    def _start_quick_with_token(
+        self, target_address: str, edge_args: list[str], token: str
+    ) -> Any:
+        """Run a provisioned quick tunnel via ``tunnel run --token``."""
 
-        def alive() -> bool:
-            if process.poll() is not None:
-                return False
-            return transport.is_alive() if transport.is_alive is not None else True
+        def build_args(protocol: str) -> list[str]:
+            return [
+                "tunnel",
+                "--protocol",
+                protocol,
+                "--no-autoupdate",
+                *edge_args,
+                "run",
+                "--url",
+                f"http://{target_address}",
+            ]
 
-        self.status(f"cloudflare_quick tunnel ready at {origin}")
-        return Exposure(
-            provider=self.name,
-            origin=origin,
-            stop=stop,
-            is_alive=alive,
+        child_env = dict(os.environ)
+        child_env["TUNNEL_TOKEN"] = token
+        process, _ = self._start_cloudflared(
+            build_args,
+            _REGISTERED_RE,
+            env=child_env,
+            force_http2=True,
         )
+        return process
 
 
 @register_provider
@@ -779,28 +823,22 @@ class CloudflareAuthProvider(_CloudflareBase):
             directory=self._coord_dir,
         )
 
-        def build_args(protocol: str) -> list[str]:
-            return [
-                "tunnel",
-                "--protocol",
-                protocol,
-                "--no-autoupdate",
-                "run",
-            ]
-
-        transport: _Transport | None = None
+        transport: TunnelTransport | None = None
+        relay: EdgeRelay | None = None
         try:
             transport = self._prepare_transport()
-            via_transport = transport.env is not None
-            child_env = dict(transport.env) if via_transport else dict(os.environ)
+            relay, edge_args = self._start_edge_relay(transport)
+            child_env = dict(os.environ)
             child_env["TUNNEL_TOKEN"] = self._token
             process, _ = self._start_cloudflared(
-                build_args,
+                self._auth_args(edge_args),
                 _REGISTERED_RE,
                 env=child_env,
-                force_http2=via_transport,
+                force_http2=transport.active,
             )
         except BaseException:
+            if relay is not None:
+                relay.stop()
             if transport is not None:
                 transport.stop()
             lease.release()
@@ -809,6 +847,7 @@ class CloudflareAuthProvider(_CloudflareBase):
         stopped = False
         origin = f"https://{self._hostname}"
         active_transport = transport
+        active_relay = relay
 
         def stop() -> None:
             nonlocal stopped
@@ -819,15 +858,17 @@ class CloudflareAuthProvider(_CloudflareBase):
                 _terminate_process(process)
             finally:
                 try:
-                    active_transport.stop()
+                    if active_relay is not None:
+                        active_relay.stop()
                 finally:
-                    lease.release()
+                    try:
+                        active_transport.stop()
+                    finally:
+                        lease.release()
 
         def alive() -> bool:
             if process.poll() is not None:
                 return False
-            if active_transport.is_alive is None:
-                return True
             return active_transport.is_alive()
 
         self.status(f"cloudflare_auth tunnel ready at {origin}")
@@ -837,6 +878,22 @@ class CloudflareAuthProvider(_CloudflareBase):
             stop=stop,
             is_alive=alive,
         )
+
+    @staticmethod
+    def _auth_args(edge_args: list[str]) -> Callable[[str], list[str]]:
+        """Return the argument builder for ``cloudflared tunnel run``."""
+
+        def build_args(protocol: str) -> list[str]:
+            return [
+                "tunnel",
+                "--protocol",
+                protocol,
+                "--no-autoupdate",
+                *edge_args,
+                "run",
+            ]
+
+        return build_args
 
 
 __all__ = [
