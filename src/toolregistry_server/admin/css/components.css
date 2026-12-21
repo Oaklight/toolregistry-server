@@ -710,11 +710,12 @@ tr:hover td {
 /* ============== Stats Grid ============== */
 .stats-grid {
     display: flex;
+    flex-wrap: wrap;
     gap: 0;
 }
 
 .stat-card {
-    flex: 1;
+    flex: 1 1 110px;
     padding: 20px 24px;
     text-align: center;
     position: relative;
