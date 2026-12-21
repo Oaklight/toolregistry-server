@@ -42,6 +42,12 @@ from toolregistry_server.connectivity.settings import (
 from toolregistry_server.gateway import GatewayAdapter
 
 
+@pytest.fixture(autouse=True)
+def _never_signal_real_process_groups(monkeypatch):
+    """FakeProcess pids can collide with live CI processes; never kill them."""
+    monkeypatch.setattr(cloudflare.os, "killpg", lambda pid, sig: None)
+
+
 class _Stream:
     def __init__(self, lines: list[str]) -> None:
         self._lines = list(lines)
