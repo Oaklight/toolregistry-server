@@ -2153,6 +2153,34 @@ class TestCallDeferred:
         assert get_field(result, "is_error", "isError") is False
         assert "flag=True(bool)" in result.content[0].text
 
+    async def test_call_deferred_model_target_transforms_once(self) -> None:
+        """A transforming validator runs once, not once per validation pass."""
+        import dataclasses
+        from typing import Annotated
+
+        from toolregistry import ToolRegistry
+        from toolregistry._vendor.validate import FieldValidator
+
+        registry = ToolRegistry(tool_discovery=True)
+
+        def show(v: Annotated[str, FieldValidator(lambda value: value + "!")]) -> str:
+            """Return the transformed value."""
+            return v
+
+        tool = Tool.from_function(show)
+        tool = dataclasses.replace(
+            tool,
+            metadata=dataclasses.replace(tool.metadata, defer=True),
+        )
+        registry.register(tool)
+        server = route_table_to_mcp_server(RouteTable(registry))
+        async with create_test_client(server) as client:
+            result = await client.call_tool(
+                "call_deferred", {"_target_tool": "show", "v": "x"}
+            )
+        assert get_field(result, "is_error", "isError") is False
+        assert result.content[0].text == "x!"
+
     async def test_disabled_deferred_target_does_not_disclose_schema(
         self, discovery_route_table: RouteTable
     ) -> None:

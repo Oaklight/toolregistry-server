@@ -411,6 +411,52 @@ def validate_arguments(
     )
 
 
+def resolve_deferred_target(
+    route: RouteEntry,
+    arguments: dict[str, Any],
+    *,
+    registry: Any | None = None,
+) -> tuple[str, RouteEntry] | None:
+    """Resolve the deferred target a ``call_deferred`` call will validate.
+
+    Reads the live route table and registry, so call this on the request
+    loop.  The returned route is a snapshot the read-only validator can use
+    in a worker thread without touching the registry again.
+
+    Args:
+        route: The ``call_deferred`` route being called.
+        arguments: The validated outer arguments.
+        registry: Live ``ToolRegistry`` used to resolve the target.  Falls
+            back to the route table's registry when omitted.
+
+    Returns:
+        ``(target_name, target_route)`` when the target is a deferred,
+        enabled tool with a route, otherwise ``None``.
+    """
+    if getattr(route, "tool_name", None) != CALL_DEFERRED_TOOL_NAME:
+        return None
+    if not isinstance(arguments, dict):
+        return None
+    target_name = arguments.get(TARGET_ARGUMENT)
+    if not isinstance(target_name, str) or not target_name:
+        return None
+    table = getattr(route, "_table_ref", None)
+    if registry is None and table is not None:
+        registry = getattr(table, "registry", None)
+    if registry is None:
+        return None
+    target = find_tool(registry, target_name)
+    if target is None:
+        return None
+    metadata = getattr(target, "metadata", None)
+    if not getattr(metadata, "defer", False):
+        return None
+    target_route = table.get_route(target.name) if table is not None else None
+    if target_route is None or not getattr(target_route, "enabled", True):
+        return None
+    return target_name, target_route
+
+
 def validate_deferred_arguments(
     route: RouteEntry,
     arguments: dict[str, Any],
@@ -418,6 +464,7 @@ def validate_deferred_arguments(
     registry: Any | None = None,
     pre_coerce_bools: bool = False,
     pattern_matcher: PatternMatcher | None = None,
+    resolved_target: tuple[str, RouteEntry] | None = None,
 ) -> dict[str, Any]:
     """Validate the arguments a ``call_deferred`` call forwards to its target.
 
@@ -427,8 +474,15 @@ def validate_deferred_arguments(
     A missing, non-deferred or disabled target is left to core, which owns
     those error messages.
 
-    Reads the live route table and registry, so it must run on the request
-    loop rather than in a worker thread.
+    Resolution reads the live route table and registry; pass
+    ``resolved_target`` from :func:`resolve_deferred_target` when the caller
+    already resolved it on the request loop, so the validation itself stays
+    read-only and can run in a worker thread.
+
+    Model-backed targets are validated for errors only: the original
+    arguments are forwarded so core's ``validate_parameters`` applies any
+    transforming validators once.  Proxy targets have no core validation, so
+    their validated (and pre-coerced) arguments are forwarded.
 
     Args:
         route: The ``call_deferred`` route being called.
@@ -438,38 +492,22 @@ def validate_deferred_arguments(
         pre_coerce_bools: Coerce recognized boolean strings to ``bool``
             before validating the target's arguments.
         pattern_matcher: Optional bounded matcher for a proxy target.
+        resolved_target: Pre-resolved ``(target_name, target_route)`` pair.
 
     Returns:
         Arguments to pass to the handler, with the target's arguments
-        validated and coerced.
+        validated and coerced where needed.
 
     Raises:
         ArgumentValidationError: When the target's arguments fail validation.
         TimeoutError: When a spec-supplied regex exceeds the matcher bounds.
         SpecPatternError: When a spec-supplied regex does not compile.
     """
-    if getattr(route, "tool_name", None) != CALL_DEFERRED_TOOL_NAME:
+    if resolved_target is None:
+        resolved_target = resolve_deferred_target(route, arguments, registry=registry)
+    if resolved_target is None:
         return arguments
-    if not isinstance(arguments, dict):
-        return arguments
-    target_name = arguments.get(TARGET_ARGUMENT)
-    if not isinstance(target_name, str) or not target_name:
-        return arguments
-    table = getattr(route, "_table_ref", None)
-    if registry is None and table is not None:
-        registry = getattr(table, "registry", None)
-    if registry is None:
-        return arguments
-    target = find_tool(registry, target_name)
-    if target is None:
-        return arguments
-    metadata = getattr(target, "metadata", None)
-    if not getattr(metadata, "defer", False):
-        return arguments
-    target_route = table.get_route(target.name) if table is not None else None
-    if target_route is None or not getattr(target_route, "enabled", True):
-        return arguments
-
+    target_name, target_route = resolved_target
     target_arguments = {
         key: value for key, value in arguments.items() if key != TARGET_ARGUMENT
     }
@@ -479,4 +517,13 @@ def validate_deferred_arguments(
         pre_coerce_bools=pre_coerce_bools,
         pattern_matcher=pattern_matcher,
     )
-    return {TARGET_ARGUMENT: target_name, **validated}
+    if getattr(target_route.tool, "parameters_model", None) is not None:
+        forwarded = target_arguments
+        if pre_coerce_bools:
+            forwarded = _pre_coerce_bools(
+                _strip_framework_fields(forwarded),
+                target_route.served_parameters_schema,
+            )
+    else:
+        forwarded = validated
+    return {TARGET_ARGUMENT: target_name, **forwarded}

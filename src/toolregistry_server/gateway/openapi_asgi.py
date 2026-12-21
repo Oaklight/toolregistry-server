@@ -36,6 +36,7 @@ from ..adapters.openapi.adapter import (
     _validate_deferred_arguments,
 )
 from ..adapters.openapi.serialisation import encode_tool_result
+from ..argument_validation import resolve_deferred_target
 from ..isolation import (
     policy_refusal,
     policy_refusal_sync,
@@ -803,12 +804,18 @@ def _make_async_run(
             tool_name, arguments, route_table.registry, principal_resolver, principal
         )
         await _require_policy(current_route, arguments, route_table.registry, principal)
-        arguments = _validate_deferred_arguments(
-            current_route,
-            arguments,
-            registry=route_table.registry,
-            pattern_matcher=matcher,
+        resolved_target = resolve_deferred_target(
+            current_route, arguments, registry=route_table.registry
         )
+        if resolved_target is not None:
+            arguments = await asyncio.to_thread(
+                _validate_deferred_arguments,
+                current_route,
+                arguments,
+                registry=route_table.registry,
+                pattern_matcher=matcher,
+                resolved_target=resolved_target,
+            )
         try:
             result = await _invoke_tool(
                 route_table.registry, tool_name, handler, arguments, principal
