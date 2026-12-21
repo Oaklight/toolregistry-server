@@ -6,6 +6,13 @@
 
 ## [未发布]
 
+### 变更
+
+- **管理面板迁入 `toolregistry-server`**：面板服务、处理器、认证、扩展契约（`ADMIN_EXTENSION_API`，仍为版本 1）、来源注册与 Web UI 现位于 `toolregistry_server.admin`。网关的 admin 前端改用该模块，不再使用 `toolregistry.admin`。`ExecutionLog` 保留在核心库。来源注册从 `toolregistry.netpolicy` 导入出站策略。
+- **来源、工具、日志只保留一套标签页**：网关扩展不再提供自己的来源、工具、日志标签页，只保留密钥、客户端、前端、隧道。来源卡片新增编辑、测试、重试、刷新、授权、移除和工具列表操作；工具详情对话框新增操作员调用测试。`/ext/gateway/{sources,tools,logs}` 路由不变。
+- **内置日志标签页的筛选**：`GET /api/logs` 与 `/api/logs/stats` 支持 `outcome`、`key_id`、`key_label`、`since`、`until`，条目带 `principal`。日志页新增“主体”列，并在未启用执行日志时给出提示。
+- **网关面板样式**：扩展页面使用面板的设计令牌、分组三列表单（控件高 36px）和紧凑的表内按钮。
+
 ### 新增
 
 - **网关连通性暴露**：`toolregistry-server gateway`（以及 `local-hub`）接受 `--connectivity {none,cloudflare_quick,cloudflare_auth}`，配合 `--cf-token`/`--cf-token-file`、`--cf-hostname`、`--cloudflared-bin`、`--cf-timeout` 与 `--connectivity-fallback`，也支持 `connectivity` 配置段。隧道在 TCP 监听器绑定后启动，在关闭时停止；要求 ASGI 后端与认证。`cloudflare_quick` 从 `cloudflared tunnel --url` 的输出解析临时 `trycloudflare.com` URL；`cloudflare_auth` 执行 `cloudflared tunnel run --token`，按 hostname 与 tunnel id 持有本地租约，根据固定主机名推导 `--server-url`，动态 quick 提供者不能与 OAuth 同时使用。提供者通过 `ConnectivityProvider`/`register_provider` 注册，因此后续添加 Tailscale Funnel 与登录类提供者无需改动网关。见[连通性暴露](guides/connectivity.md)。
