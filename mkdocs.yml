@@ -127,6 +127,7 @@ nav:
       - Extending: guides/extending.md
       - Gateway Admin Panel: guides/gateway-admin.md
       - Local Hub: guides/local-hub.md
+      - Connectivity Exposure: guides/connectivity.md
   - Examples:
       - examples/index.md
   - Reference:

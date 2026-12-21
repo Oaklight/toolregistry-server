@@ -368,6 +368,15 @@ status, tool and principal.
     extension's own tab. The tab supplements the core page rather than
     replacing it; both read the same in-memory log.
 
+## Tunnel page
+
+The **Tunnel** page shows the gateway's outbound connectivity exposure:
+provider, status (`disabled`, `stopped`, `starting`, `active`, `failed`),
+public origin and last error. It reads `GET /ext/gateway/connectivity` and
+is read-only — tunnels are configured at startup with `--connectivity` (or
+the `connectivity` config section) and are not started or stopped from the
+panel. See [Connectivity Exposure](connectivity.md).
+
 ## Security notes
 
 - The panel and its extension pages are operator-only. A client key never

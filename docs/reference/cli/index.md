@@ -203,6 +203,20 @@ every request. The admin panel is disabled by default.
 | `--concurrency-timeout SECONDS` | `30` | How long a call waits for a slot before it returns `-32000` |
 | `--execution-log` / `--no-execution-log` | on with `--keys-db` | Record every tool call in the registry execution log. See [Authentication](../guides/authentication.md#execution-log) |
 | `--admin-allow-private-hosts` | `false` | Let the panel fetch a source URL that resolves to a private address |
+| `--connectivity {none,cloudflare_quick,cloudflare_auth}` | `none` | Expose the listener through an outbound tunnel. Requires the ASGI backend, a TCP listener and authentication. See the [Connectivity Exposure guide](../../guides/connectivity.md) |
+| `--connectivity-fallback` / `--no-connectivity-fallback` | off | Let a conflicting fixed tunnel fall back to `cloudflare_quick` |
+| `--cf-token TOKEN` | - | Cloudflare tunnel token for `cloudflare_auth`; prefer `--cf-token-file` |
+| `--cf-token-file PATH` | - | Read the Cloudflare tunnel token from a file |
+| `--cf-hostname HOST` | - | Public hostname routed to the `cloudflare_auth` tunnel |
+| `--cloudflared-bin PATH` | searched | `cloudflared` executable or command name |
+| `--cf-timeout SECONDS` | `30` quick / `25` auth | Seconds to wait for cloudflared to report a URL or registration |
+| `--reverse-listen HOST:PORT` | - | Local ingress address an existing inbound tunnel forwards to (`reverse_tunnel`); the gateway relays it to its bound port |
+| `--public-origin URL` | - | Public origin served by the existing tunnel (required for `reverse_tunnel`) |
+| `--cf-proxy URL` | - | Send cloudflared traffic through an existing HTTP/SOCKS proxy (`http://`, `https://`, `socks5://`, `socks5h://`). Mutually exclusive with `--cf-ssh-jump` |
+| `--cf-ssh-jump USER@HOST` | - | Start `ssh -N -D` to the jump host as a local SOCKS5 proxy for cloudflared. Requires key/agent auth and known_hosts |
+| `--cf-ssh-port PORT` | `22` | SSH jump host port |
+| `--cf-ssh-key PATH` | - | Private key file passed to ssh (`-i`) |
+| `--cf-ssh-timeout SECONDS` | `15` | Seconds to wait for the SSH SOCKS5 listener |
 | `--no-config-write` | `false` | Do not persist runtime frontend changes to the config file |
 | `--max-body-size BYTES` | `1048576` (1 MiB) | Largest request body accepted by the OpenAPI frontend |
 | `--regex-timeout SECONDS` | `0.05` | Per-match ceiling for spec-supplied regexes |
