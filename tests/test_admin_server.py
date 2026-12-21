@@ -1231,10 +1231,11 @@ class TestToolRegistryAdminIntegration:
 
         try:
             info = registry.enable_admin(port=18087)
-            from toolregistry_server.admin import AdminInfo
 
-            assert isinstance(info, AdminInfo)
+            # The returned type is the server's AdminInfo on a core whose
+            # enable_admin is the lazy shim, and core's on 0.21.0.
             assert info.port == 18087
+            assert info.url.endswith(":18087")
             assert registry.get_admin_info() is not None
         finally:
             registry.disable_admin()
