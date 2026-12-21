@@ -352,7 +352,10 @@ class TestUntypedPolicy:
             def evaluate(self, tool, parameters):  # pragma: no cover - never used
                 raise AssertionError("an untyped policy must not be evaluated")
 
-        table.registry.set_permission_policy(FakePolicy())
+        # Core 0.21.0 rejects a non-PermissionPolicy in the setter with a TypeError, but
+        # an older core, or a caller writing the attribute directly, can still leave
+        # one behind.  Install it the way that case does.
+        table.registry._permission_policy = FakePolicy()
         route = _route(table, "alpha-add")
 
         assert policy_refusal_sync(table.registry, route, {"a": 1, "b": 2}) is None
