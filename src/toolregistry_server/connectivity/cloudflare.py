@@ -606,11 +606,17 @@ class _CloudflareBase(ConnectivityProvider):
         pattern: re.Pattern[str],
         *,
         env: dict[str, str] | None = None,
+        force_http2: bool = False,
     ) -> tuple[Any, str]:
-        """Spawn ``cloudflared`` with the auto -> http2 protocol fallback."""
+        """Spawn ``cloudflared`` with the auto -> http2 protocol fallback.
+
+        When a proxy or SSH jump transport is active, HTTP/2 is forced:
+        QUIC uses UDP and bypasses HTTP proxy settings.
+        """
         self._ensure_validated()
         last_error: ConnectivityError | None = None
-        for protocol in ("auto", "http2"):
+        protocols = ("http2",) if force_http2 else ("auto", "http2")
+        for protocol in protocols:
             argv = [self._binary, *build_args(protocol)]
             try:
                 process = (
@@ -676,7 +682,10 @@ class CloudflareQuickProvider(_CloudflareBase):
         transport = self._prepare_transport()
         try:
             process, origin = self._start_cloudflared(
-                build_args, _QUICK_URL_RE, env=transport.env
+                build_args,
+                _QUICK_URL_RE,
+                env=transport.env,
+                force_http2=transport.env is not None,
             )
         except BaseException:
             transport.stop()
@@ -782,12 +791,14 @@ class CloudflareAuthProvider(_CloudflareBase):
         transport: _Transport | None = None
         try:
             transport = self._prepare_transport()
-            child_env = (
-                dict(transport.env) if transport.env is not None else dict(os.environ)
-            )
+            via_transport = transport.env is not None
+            child_env = dict(transport.env) if via_transport else dict(os.environ)
             child_env["TUNNEL_TOKEN"] = self._token
             process, _ = self._start_cloudflared(
-                build_args, _REGISTERED_RE, env=child_env
+                build_args,
+                _REGISTERED_RE,
+                env=child_env,
+                force_http2=via_transport,
             )
         except BaseException:
             if transport is not None:
