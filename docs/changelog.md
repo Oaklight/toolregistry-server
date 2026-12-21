@@ -59,6 +59,8 @@
 
 ### 修复
 
+- **边缘中继加固**：`--cf-proxy` / `--cf-ssh-jump` 使用的本地中继限制并发处理数（32），本机连接洪泛不会再创建无限线程或无限拨号代理；改用 `selectors` 代替 `select`，停止时不再因传输中而抛出 `ValueError`，且支持大于 1023 的描述符；为 `https://` 代理读取 TLS 缓冲字节；把 EOF 作为半关闭转发，不再丢掉另一个方向的数据；`stop()` 之后到达的连接直接拒绝；中继监听线程退出时把暴露标记为失败。申请响应里仅包含"rate limit"字样不再被当作限流，除非状态码是错误。
+
 - **代理与 SSH 跳板传输真正经过代理**：`cloudflared` 连接 Cloudflare 边缘时不会使用 `HTTP_PROXY`/`ALL_PROXY`，其 quick 隧道申请也不支持代理，因此提供者现在会启动本地边缘中继，通过配置的 HTTP/SOCKS 代理（或 SSH SOCKS 转发）连接 Cloudflare 边缘，传入 `--edge`，强制使用 `--protocol http2`（此前的 `auto` 尝试可能选择 UDP 上的 QUIC），并通过同一传输申请 quick 隧道。`cloudflared` 仍通过环境变量 `TUNNEL_TOKEN` 接收令牌。
 - **优雅关闭释放连通性资源**：启用连通性暴露时，网关吸收 uvicorn 的 SIGTERM 重抛信号，从而在进程退出前终止隧道子进程并释放固定隧道租约，而不是留下陈旧租约。
 - **MCP 返回参数校验错误，而不是笼统的执行失败**（#291）：缺少参数或参数类型错误的调用现在返回 `isError` 工具结果，列出失败字段和校验器的原因；工具函数体抛出的异常仍隐藏为稳定的 `Tool '<name>' execution failed` 文案。没有校验模型的代理工具现在按其 JSON Schema 校验，与 OpenAPI 适配器一致；`call_deferred` 也会校验转发给延迟工具的参数（OpenAPI 将同样的失败返回为 422）。两个适配器共用参数校验模块，避免规则漂移。
