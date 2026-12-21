@@ -700,26 +700,32 @@ class CLI:
     ) -> dict[str, Any]:
         """Build the gateway construction options from parsed arguments."""
         from .adapters.mcp.server import resolve_public_url
+        from .connectivity import connectivity_config_from_args, connectivity_public_url
 
         server_url = getattr(parsed, "server_url", None)
         socket_path = getattr(parsed, "socket_path", None)
+        mcp_path = getattr(parsed, "mcp_path", None) or "/mcp"
+        connectivity = connectivity_config_from_args(parsed, config_path)
+        static_url = connectivity_public_url(connectivity, mcp_path)
+        public_url = server_url or static_url
         default_audience = None
         if getattr(parsed, "command", None) == "local-hub":
             # A hub binds loopback on an ephemeral port or a Unix socket;
-            # neither address is one a client can carry in a token.
-            if server_url:
+            # neither address is one a client can carry in a token unless a
+            # fixed tunnel gives the server a public URL.
+            if public_url:
                 default_audience = resolve_public_url(
-                    server_url,
+                    public_url,
                     parsed.host,
                     parsed.port,
-                    getattr(parsed, "mcp_path", None) or "/mcp",
+                    mcp_path,
                 )
-        elif server_url or socket_path is None:
+        elif public_url or socket_path is None:
             default_audience = resolve_public_url(
-                server_url,
+                public_url,
                 parsed.host,
                 parsed.port,
-                getattr(parsed, "mcp_path", None) or "/mcp",
+                mcp_path,
             )
         options: dict[str, Any] = {
             "config_path": config_path,
@@ -769,6 +775,7 @@ class CLI:
         keys_db = getattr(parsed, "keys_db", None)
         if keys_db is not None:
             options["keys_db"] = keys_db
+        options["connectivity"] = connectivity
         _drop_unset(options, "oauth")
         return options
 

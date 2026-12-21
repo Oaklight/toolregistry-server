@@ -33,6 +33,7 @@ import argparse
 import asyncio
 import os
 import threading
+import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any, Literal
@@ -68,6 +69,9 @@ from .persistence import load_frontend_settings, persist_frontend_settings
 from .unix import prepare_unix_socket
 
 logger = get_logger()
+
+#: Seconds between checks that a provider's tunnel child is still running.
+_CONNECTIVITY_POLL_INTERVAL = 0.25
 
 
 def _instrumented_server(
@@ -146,6 +150,27 @@ def _positive_int(text: str) -> int:
         raise argparse.ArgumentTypeError(f"invalid int value: {text!r}") from exc
     if value <= 0:
         raise argparse.ArgumentTypeError("must be a positive number of bytes")
+    return value
+
+
+def _port_number(text: str) -> int:
+    """Parse a TCP port number.
+
+    Args:
+        text: Command-line value.
+
+    Returns:
+        The port number between 1 and 65535.
+
+    Raises:
+        argparse.ArgumentTypeError: If the value is not a valid port.
+    """
+    try:
+        value = int(text)
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError(f"invalid port: {text!r}") from exc
+    if not 1 <= value <= 65535:
+        raise argparse.ArgumentTypeError(f"port must be between 1 and 65535: {text!r}")
     return value
 
 
@@ -737,6 +762,10 @@ class GatewayAdapter(Adapter):
             registry behind *route_table*.
         admin_allow_private_hosts: Permit the panel to fetch a source URL
             that resolves to a private address.
+        connectivity: Optional outbound exposure configuration.  When set,
+            the gateway starts it once the TCP listener is bound and stops
+            it on shutdown.  Requires the ASGI backend, a TCP listener and
+            at least one authentication mechanism.
 
     Raises:
         ValueError: If a frontend path is invalid, two frontends share a
@@ -777,6 +806,7 @@ class GatewayAdapter(Adapter):
         source_manager: Any = None,
         registry: Any = None,
         admin_allow_private_hosts: bool = False,
+        connectivity: Any = None,
     ) -> None:
         super().__init__(route_table)
         if backend not in ("fastapi", "httpserver"):
@@ -848,12 +878,14 @@ class GatewayAdapter(Adapter):
         self._admin_allow_private_hosts = admin_allow_private_hosts
         self._source_manager = source_manager
         self._registry_obj = registry
+        self._init_connectivity(connectivity)
 
         locked = frozenset({"openapi"}) if backend == "httpserver" else frozenset()
         self._registry = FrontendRegistry(frontends, locked_names=locked)
         self._update_lock = threading.RLock()
         self._validate_backend()
         self._validate_admin()
+        self._apply_connectivity(oauth)
 
         self._openapi_app = self._build_openapi_app()
         self._mcp_server: Any = (
@@ -946,6 +978,81 @@ class GatewayAdapter(Adapter):
             raise ValueError(
                 "the admin frontend requires an operator token; pass "
                 "--admin-token or --admin-token-file"
+            )
+
+    def _init_connectivity(self, connectivity: Any) -> None:
+        """Build the configured provider, if any.
+
+        Args:
+            connectivity: Connectivity configuration passed by the caller.
+        """
+        self._connectivity_config = connectivity
+        self._connectivity_provider: Any = None
+        self._exposure: Any = None
+        self._connectivity_lock = threading.RLock()
+        self._connectivity_state = "disabled"
+        self._connectivity_origin: str | None = None
+        self._connectivity_error: str | None = None
+        if connectivity is None or not connectivity.enabled:
+            return
+        from ..connectivity import create_provider
+
+        self._connectivity_provider = create_provider(
+            connectivity,
+            on_status=lambda message: logger.info(message),
+        )
+        self._connectivity_state = "stopped"
+
+    def _apply_connectivity(self, oauth: Any | None) -> None:
+        """Validate connectivity and derive a static public server URL.
+
+        Args:
+            oauth: The OAuth settings object, if any.
+        """
+        if self._connectivity_provider is None:
+            return
+        self._validate_connectivity(oauth)
+        origin = self._connectivity_provider.public_origin
+        if origin and self._server_url is None:
+            mcp = self._registry.get("mcp")
+            self._server_url = f"{origin.rstrip('/')}{mcp.path}"
+
+    def _validate_connectivity(self, oauth: Any | None) -> None:
+        """Reject connectivity settings this server cannot honour.
+
+        Args:
+            oauth: The OAuth settings object, if any.
+
+        Raises:
+            ValueError: If the backend cannot report a bound TCP port, the
+                listener is a Unix socket, no authentication is configured,
+                or a dynamic-origin provider is combined with OAuth.
+        """
+        if self._backend != "fastapi":
+            raise ValueError(
+                "connectivity exposure requires the ASGI backend; use --backend fastapi"
+            )
+        if self._socket_path is not None:
+            raise ValueError(
+                "connectivity exposure requires a TCP listener; it cannot "
+                "expose a Unix domain socket"
+            )
+        if not self._tokens and self._principal_resolver is None:
+            raise ValueError(
+                "connectivity exposure requires authentication; configure "
+                "--tokens, --keys-db or OAuth before exposing the gateway"
+            )
+        provider = self._connectivity_provider
+        if (
+            provider is not None
+            and provider.name == "cloudflare_quick"
+            and oauth is not None
+            and getattr(oauth, "issuer", None)
+        ):
+            raise ValueError(
+                "cloudflare_quick has a dynamic public URL and cannot be "
+                "combined with OAuth; configure cloudflare_auth with "
+                "--cf-hostname or remove OAuth"
             )
 
     def _build_openapi_app(self) -> Any:
@@ -1377,6 +1484,132 @@ class GatewayAdapter(Adapter):
         if store is not None:
             store.close()
 
+    @property
+    def exposure(self) -> Any:
+        """The active connectivity exposure, while the gateway is running."""
+        return self._exposure
+
+    def connectivity_status(self) -> dict[str, Any]:
+        """Return the read-only connectivity exposure status.
+
+        Returns:
+            A dict with ``provider``, ``status`` (``disabled``, ``stopped``,
+            ``starting``, ``active`` or ``failed``), ``origin`` and
+            ``error``.  The admin panel renders this record and has no
+            start or stop control.
+        """
+        with self._connectivity_lock:
+            provider = self._connectivity_provider
+            return {
+                "provider": provider.name if provider is not None else "none",
+                "status": self._connectivity_state,
+                "origin": self._connectivity_origin,
+                "error": self._connectivity_error,
+            }
+
+    def _start_connectivity(self, bound: tuple[str, int] | None) -> Any:
+        """Start the configured connectivity exposure on the bound port.
+
+        Args:
+            bound: The bound TCP ``(host, port)`` pair.
+
+        Returns:
+            The started exposure, or ``None`` when no exposure is configured.
+
+        Raises:
+            ValueError: If the listener is not a TCP listener.
+            ConnectivityError: If the provider fails to start.
+        """
+        provider = self._connectivity_provider
+        if provider is None:
+            return None
+        if bound is None or self._socket_path is not None:
+            raise ValueError(
+                "connectivity exposure requires a TCP listener; it cannot "
+                "expose a Unix domain socket"
+            )
+        from ..connectivity import start_provider
+
+        with self._connectivity_lock:
+            self._connectivity_state = "starting"
+            self._connectivity_origin = None
+            self._connectivity_error = None
+        try:
+            exposure = start_provider(
+                provider,
+                config=self._connectivity_config,
+                host=bound[0],
+                port=bound[1],
+                on_status=lambda message: logger.info(message),
+            )
+        except Exception as exc:
+            with self._connectivity_lock:
+                self._connectivity_state = "failed"
+                self._connectivity_error = str(exc)
+            logger.error(f"Connectivity exposure failed: {exc}")
+            raise
+        with self._connectivity_lock:
+            self._exposure = exposure
+            self._connectivity_state = "active"
+            self._connectivity_origin = exposure.origin
+            self._connectivity_error = None
+        logger.info(
+            f"Connectivity exposure ready: {exposure.origin} ({exposure.provider})"
+        )
+        self._watch_exposure(exposure)
+        return exposure
+
+    def _watch_exposure(self, exposure: Any) -> None:
+        """Watch *exposure* and mark it failed if its child process exits."""
+
+        def watch() -> None:
+            while True:
+                time.sleep(_CONNECTIVITY_POLL_INTERVAL)
+                with self._connectivity_lock:
+                    if self._exposure is not exposure:
+                        return
+                if not exposure.alive():
+                    self._mark_exposure_exited(exposure)
+                    return
+
+        threading.Thread(target=watch, name="connectivity-monitor", daemon=True).start()
+
+    def _mark_exposure_exited(self, exposure: Any) -> None:
+        """Record an unexpected tunnel exit and release its resources."""
+        reason = getattr(exposure, "exit_reason", "process exited")
+        error = f"{exposure.provider} {reason}"
+        with self._connectivity_lock:
+            if self._exposure is not exposure:
+                return
+            self._exposure = None
+        try:
+            exposure.stop()
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning(f"Could not clean up exited connectivity exposure: {exc}")
+        with self._connectivity_lock:
+            self._connectivity_state = "failed"
+            self._connectivity_origin = None
+            self._connectivity_error = error
+        logger.warning(f"Connectivity exposure stopped unexpectedly: {error}")
+
+    def _stop_connectivity(self) -> None:
+        """Stop the active exposure during gateway shutdown."""
+        with self._connectivity_lock:
+            exposure = self._exposure
+            self._exposure = None
+            if exposure is not None and self._connectivity_state == "active":
+                self._connectivity_state = "stopped"
+                self._connectivity_origin = None
+        if exposure is None:
+            return
+        try:
+            exposure.stop()
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning(f"Could not stop connectivity exposure: {exc}")
+            with self._connectivity_lock:
+                self._connectivity_state = "failed"
+                self._connectivity_error = str(exc)
+
     def run(
         self,
         *,
@@ -1413,6 +1646,11 @@ class GatewayAdapter(Adapter):
         where = f"unix:{target}" if target else f"{host}:{port}"
 
         if self._backend == "httpserver":
+            if self._connectivity_provider is not None:
+                raise ValueError(
+                    "connectivity exposure requires the ASGI backend; use "
+                    "--backend fastapi"
+                )
             if on_started is not None:
                 raise ValueError(
                     "on_started requires the ASGI backend; the httpserver "
@@ -1451,9 +1689,22 @@ class GatewayAdapter(Adapter):
         on_started: Callable[[Any, tuple[str, int] | None], None] | None = kwargs.get(
             "on_started"
         )
+        if self._connectivity_provider is not None and target is not None:
+            raise ValueError(
+                "connectivity exposure requires a TCP listener; it cannot "
+                "expose a Unix domain socket"
+            )
         self._host = host
         self._port = port
         self._socket_path = target
+        user_on_started = on_started
+        if self._connectivity_provider is not None:
+
+            def on_started(server: Any, bound: tuple[str, int] | None) -> None:
+                self._start_connectivity(bound)
+                if user_on_started is not None:
+                    user_on_started(server, bound)
+
         config: dict[str, Any] = {"log_level": "info"}
         if target is not None:
             prepare_unix_socket(target)
@@ -1486,6 +1737,7 @@ class GatewayAdapter(Adapter):
         except asyncio.CancelledError:
             logger.info("Gateway shutdown requested (CancelledError)")
         finally:
+            self._stop_connectivity()
             # uvicorn closes the listener and the lifespan on its own graceful
             # path; this covers an interrupted serve(), where it may not.
             await self.shutdown()
@@ -1742,6 +1994,140 @@ class GatewayAdapter(Adapter):
             ),
         )
 
+        from ..connectivity import available_providers
+
+        exposure = parser.add_argument_group("connectivity exposure")
+        exposure.add_argument(
+            "--connectivity",
+            choices=available_providers(),
+            default=None,
+            help=(
+                "Expose the local listener through a tunnel (default: "
+                "none). cloudflare_quick assigns a temporary "
+                "trycloudflare.com URL; cloudflare_auth runs a named tunnel "
+                "with --cf-token/--cf-token-file and --cf-hostname; "
+                "reverse_tunnel relays an existing inbound tunnel with "
+                "--reverse-listen and --public-origin"
+            ),
+        )
+        exposure.add_argument(
+            "--connectivity-fallback",
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help=(
+                "When a fixed tunnel is held by another live process, fall "
+                "back to cloudflare_quick instead of failing (default: off)"
+            ),
+        )
+        token_source = exposure.add_mutually_exclusive_group()
+        token_source.add_argument(
+            "--cf-token",
+            default=None,
+            metavar="TOKEN",
+            help=(
+                "Cloudflare tunnel token for cloudflare_auth. Prefer "
+                "--cf-token-file so the secret does not appear in the "
+                "process list"
+            ),
+        )
+        token_source.add_argument(
+            "--cf-token-file",
+            default=None,
+            metavar="PATH",
+            help="Read the Cloudflare tunnel token from PATH",
+        )
+        exposure.add_argument(
+            "--cf-hostname",
+            default=None,
+            metavar="HOST",
+            help=(
+                "Public hostname routed to this tunnel in the Cloudflare "
+                "dashboard (required for cloudflare_auth)"
+            ),
+        )
+        exposure.add_argument(
+            "--cloudflared-bin",
+            default=None,
+            metavar="PATH",
+            help=(
+                "cloudflared executable or command name (default: search "
+                "PATH and conventional install locations)"
+            ),
+        )
+        exposure.add_argument(
+            "--cf-timeout",
+            type=_positive_seconds,
+            default=None,
+            metavar="SECONDS",
+            help=(
+                "Seconds to wait for cloudflared to report a URL or tunnel "
+                "registration (default: 30 quick, 25 auth)"
+            ),
+        )
+        route = exposure.add_mutually_exclusive_group()
+        route.add_argument(
+            "--cf-proxy",
+            default=None,
+            metavar="URL",
+            help=(
+                "Send cloudflared traffic through an existing HTTP or SOCKS "
+                "proxy (http://, https://, socks5://, socks5h://). Mutually "
+                "exclusive with --cf-ssh-jump"
+            ),
+        )
+        route.add_argument(
+            "--cf-ssh-jump",
+            default=None,
+            metavar="USER@HOST",
+            help=(
+                "Reach Cloudflare through an SSH jump host: starts "
+                "'ssh -N -D' as a local SOCKS5 proxy and points cloudflared "
+                "at it. Requires key/agent authentication and known_hosts"
+            ),
+        )
+        exposure.add_argument(
+            "--cf-ssh-port",
+            type=_port_number,
+            default=None,
+            metavar="PORT",
+            help="SSH jump host port (default: 22)",
+        )
+        exposure.add_argument(
+            "--cf-ssh-key",
+            default=None,
+            metavar="PATH",
+            help="Private key file passed to the SSH jump host (-i)",
+        )
+        exposure.add_argument(
+            "--cf-ssh-timeout",
+            type=_positive_seconds,
+            default=None,
+            metavar="SECONDS",
+            help=(
+                "Seconds to wait for the SSH jump host to open its local "
+                "SOCKS5 listener (default: 15)"
+            ),
+        )
+        exposure.add_argument(
+            "--reverse-listen",
+            default=None,
+            metavar="HOST:PORT",
+            help=(
+                "Local ingress address an existing inbound tunnel forwards "
+                "to (reverse_tunnel); the gateway relays it to its own "
+                "bound port"
+            ),
+        )
+        exposure.add_argument(
+            "--public-origin",
+            default=None,
+            metavar="URL",
+            help=(
+                "Public origin served by the existing tunnel (required for "
+                "reverse_tunnel, e.g. https://tools.example.com)"
+            ),
+        )
+
     @classmethod
     def create(cls, route_table: RouteTable, **kwargs) -> GatewayAdapter:
         """Build a gateway adapter without starting the listener.
@@ -1759,6 +2145,16 @@ class GatewayAdapter(Adapter):
             tokens = load_tokens(kwargs.get("tokens_path"))
         stored = load_frontend_settings(kwargs.get("config_path"))
         frontends = resolve_frontends(stored, kwargs)
+        if "connectivity" in kwargs:
+            connectivity = kwargs.get("connectivity")
+        elif kwargs.get("config_path"):
+            from ..connectivity.settings import connectivity_config_from_args
+
+            connectivity = connectivity_config_from_args(
+                argparse.Namespace(), kwargs.get("config_path")
+            )
+        else:
+            connectivity = None
         return cls(
             route_table,
             identity=identity,
@@ -1797,6 +2193,7 @@ class GatewayAdapter(Adapter):
             source_manager=kwargs.get("source_manager"),
             registry=kwargs.get("registry"),
             admin_allow_private_hosts=kwargs.get("admin_allow_private_hosts", False),
+            connectivity=connectivity,
         )
 
     @classmethod

@@ -1209,6 +1209,7 @@ class TestGatewayCommand:
             execution_log=None,
             config_reload=False,
             write_config=True,
+            connectivity=None,
         )
 
     @patch("toolregistry_server.app.App.serve_gateway")
