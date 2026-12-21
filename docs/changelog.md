@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Admin panel moves into `toolregistry-server`**: the panel service, handlers, authentication, extension contract (`ADMIN_EXTENSION_API`, still version 1), source registration and web UI now live in `toolregistry_server.admin`. The gateway admin frontend serves this module instead of `toolregistry.admin`. `ExecutionLog` stays in core. Source registration imports the outbound policy from `toolregistry.netpolicy`.
+- **One set of Sources, Tools and Logs tabs**: the gateway extension no longer adds its own Sources, Tools and Logs tabs; it keeps Keys, Clients, Frontends and Tunnel. Source cards gain edit, test, retry, refresh, authorize, remove and tool-list actions; the tool detail dialog gains the operator call tester. The `/ext/gateway/{sources,tools,logs}` routes are unchanged.
+- **Logs filters in the built-in tab**: `GET /api/logs` and `/api/logs/stats` accept `outcome`, `key_id`, `key_label`, `since` and `until`, and entries carry a `principal`. The Logs tab shows a Principal column and says so when execution logging is not enabled.
+- **Gateway panel styling**: the extension pages use the panel's design tokens, grouped three-column forms with 36px controls and compact in-table buttons.
+
 ### Added
 
 - **Connectivity exposure for the gateway**: `toolregistry-server gateway` (and `local-hub`) accept `--connectivity {none,cloudflare_quick,cloudflare_auth}` with `--cf-token`/`--cf-token-file`, `--cf-hostname`, `--cloudflared-bin`, `--cf-timeout` and `--connectivity-fallback`, or a `connectivity` configuration section. The tunnel starts after the TCP listener binds and stops on shutdown; it requires the ASGI backend and authentication. `cloudflare_quick` parses a temporary `trycloudflare.com` URL from `cloudflared tunnel --url`; `cloudflare_auth` runs `cloudflared tunnel run --token`, holds a local lease keyed by hostname and tunnel id, derives `--server-url` from the fixed hostname, and cannot be combined with OAuth when using the dynamic quick provider. Providers are registered through `ConnectivityProvider`/`register_provider` so Tailscale Funnel and login-based providers can be added without touching the gateway. See [Connectivity Exposure](guides/connectivity.md).
