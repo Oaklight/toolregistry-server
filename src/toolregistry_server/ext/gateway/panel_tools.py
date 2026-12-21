@@ -24,7 +24,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
-from ...adapters.openapi.adapter import RequestValidationError, _validate_arguments
+from ...adapters.openapi.adapter import (
+    RequestValidationError,
+    _validate_arguments,
+    _validate_deferred_arguments,
+)
 from ...adapters.openapi.serialisation import encode_tool_result
 from ...isolation import policy_refusal_sync, record_tool_call
 from ...source_manager import _redact_url_userinfo
@@ -257,6 +261,16 @@ def _jsonable(result: Any) -> Any:
         return str(result)
 
 
+def _invalid_arguments(exc: RequestValidationError) -> PanelRefusal:
+    """Turn a validation failure into the panel's refusal envelope."""
+    return PanelRefusal(
+        exc.status_code,
+        "Invalid Arguments",
+        "The arguments do not match the tool's input schema",
+        {"detail": exc.detail},
+    )
+
+
 def _arguments(payload: Mapping[str, Any], view: ToolView) -> dict[str, Any]:
     """Validate the tester's arguments against the served schema."""
     raw = payload.get("arguments", {})
@@ -265,12 +279,7 @@ def _arguments(payload: Mapping[str, Any], view: ToolView) -> dict[str, Any]:
     try:
         return _validate_arguments(view.route, dict(raw))
     except RequestValidationError as exc:
-        raise PanelRefusal(
-            exc.status_code,
-            "Invalid Arguments",
-            "The arguments do not match the tool's input schema",
-            {"detail": exc.detail},
-        ) from exc
+        raise _invalid_arguments(exc) from exc
 
 
 def _raw_arguments(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -406,6 +415,12 @@ def call_tool(
     denial = policy_refusal_sync(registry, view.route, arguments)
     if denial is not None:
         _refuse(registry, name, arguments, principal, 403, "Forbidden", denial)
+    try:
+        arguments = _validate_deferred_arguments(
+            view.route, arguments, registry=registry
+        )
+    except RequestValidationError as exc:
+        raise _invalid_arguments(exc) from exc
 
     if principal is None:
         from ...keystore import Principal
