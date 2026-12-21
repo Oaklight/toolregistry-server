@@ -735,6 +735,7 @@ async function showToolDetailModal(toolName) {
 
         document.getElementById('detail-body').innerHTML = html;
         document.getElementById('detail-overlay').classList.add('active');
+        appendToolCallSection(tool.name);
     } catch (e) {
         showToast(t('toast.detailFailed', {error: e.message}), 'error');
     }

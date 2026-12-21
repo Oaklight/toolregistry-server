@@ -24,8 +24,10 @@ async function refreshLogs() {
         const data = await api.getLogs(logFilterParams());
         renderLogs(data.entries || []);
     } catch (e) {
-        document.getElementById('logs-body').innerHTML =
-            `<tr><td colspan="6" class="empty-state"><div class="text-error">${escapeHtml(e.message)}</div></td></tr>`;
+        const disabled = /not enabled/i.test(e.message || '');
+        document.getElementById('logs-body').innerHTML = disabled
+            ? `<tr><td colspan="6" class="empty-state"><div class="empty-state-text">${t('log.disabledMessage')}</div></td></tr>`
+            : `<tr><td colspan="6" class="empty-state"><div class="text-error">${escapeHtml(e.message)}</div></td></tr>`;
     }
 }
 

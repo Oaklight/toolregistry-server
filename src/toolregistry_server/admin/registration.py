@@ -166,8 +166,8 @@ def _validate_spec_url(spec_url: str, *, allow_private_hosts: bool = False) -> s
             policy refuses it.  A refused private address is reported with
             the switch that allows it.
     """
-    from toolregistry._netpolicy import PrivateAddressError, UnsafeAddressError
     from toolregistry.integrations.openapi.utils import validate_spec_url
+    from toolregistry.netpolicy import PrivateAddressError, UnsafeAddressError
 
     try:
         return validate_spec_url(spec_url, allow_private_hosts=allow_private_hosts)
@@ -183,7 +183,7 @@ def _validate_spec_url(spec_url: str, *, allow_private_hosts: bool = False) -> s
 
 def _checked_base_url(value: str, *, allow_private_hosts: bool) -> str:
     """Return *value* when the outbound address policy allows it."""
-    from toolregistry._netpolicy import (
+    from toolregistry.netpolicy import (
         PrivateAddressError,
         UnsafeAddressError,
         validate_outbound_url,
@@ -223,12 +223,12 @@ def _base_url_from_spec(spec: dict[str, Any], *, allow_private_hosts: bool) -> s
             ``servers[]`` entry.  The two cases are reported differently,
             because only the first one has a switch.
     """
-    from toolregistry._netpolicy import (
+    from toolregistry.integrations.openapi.utils import first_server_url
+    from toolregistry.netpolicy import (
         PrivateAddressError,
         UnsafeAddressError,
         validate_outbound_url,
     )
-    from toolregistry.integrations.openapi.utils import first_server_url
 
     base_url = first_server_url(spec)
     if not base_url or "{" in base_url or "}" in base_url:
@@ -484,8 +484,7 @@ def _check_spec_patterns(
     Raises:
         SourceError: Naming each tool and schema path with a bad pattern.
     """
-    from toolregistry._names import qualified_tool_name
-    from toolregistry.integrations.openapi.integration import _operation_id
+    from ._core_api import operation_id, qualified_tool_name
 
     seen: set[str] = set()
     failures: list[str] = []
@@ -496,7 +495,7 @@ def _check_spec_patterns(
             if method.lower() not in _HTTP_METHODS or not isinstance(operation, dict):
                 continue
             tool_name = qualified_tool_name(
-                _operation_id(operation, path, method), namespace, registry.name_sep
+                operation_id(operation, path, method), namespace, registry.name_sep
             )
             for label, schema in _pattern_schemas(operation):
                 _walk_patterns(schema, label, tool_name, seen, failures)
@@ -623,9 +622,9 @@ def _mcp_entries(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     import asyncio
 
-    from toolregistry._async_runtime import AsyncRuntime
-    from toolregistry._names import qualified_tool_name
     from toolregistry.integrations.mcp.client import MCPClient
+
+    from ._core_api import AsyncRuntime, qualified_tool_name
 
     transport = _mcp_transport(payload)
     headers = _request_headers(payload)
