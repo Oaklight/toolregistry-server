@@ -23,11 +23,12 @@ from typing import Any
 
 import pytest
 
-pytest.importorskip("toolregistry.admin.extensions")
+pytest.importorskip("toolregistry_server.admin.extensions")
 
-from toolregistry import AdminServer, ToolRegistry, ToolTag
+from toolregistry import ToolRegistry, ToolTag
 from toolregistry.config import MCPSource
 
+from toolregistry_server.admin import AdminServer
 from toolregistry_server.ext.gateway import (
     GatewayAdminExtension,
     panel_sources,

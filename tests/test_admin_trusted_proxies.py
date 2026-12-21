@@ -10,8 +10,8 @@ import urllib.request
 
 import pytest
 from toolregistry import ToolRegistry
-from toolregistry._vendor.httpserver import Request
 
+from toolregistry_server._vendor.httpserver import Request
 from toolregistry_server.admin.auth import (
     address_in_networks,
     forwarded_source,

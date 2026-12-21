@@ -24,17 +24,17 @@ from typing import Any
 
 import pytest
 
-pytest.importorskip("toolregistry.admin.extensions")
+pytest.importorskip("toolregistry_server.admin.extensions")
 
 import httpx  # noqa: E402
 from toolregistry import ToolRegistry  # noqa: E402
-from toolregistry.admin.auth import (  # noqa: E402
+
+from toolregistry_server import RouteTable  # noqa: E402
+from toolregistry_server.admin.auth import (  # noqa: E402
     AUTH_FAILURE_LIMIT,
     address_in_networks,
 )
-from toolregistry.admin.server import AdminServer  # noqa: E402
-
-from toolregistry_server import RouteTable  # noqa: E402
+from toolregistry_server.admin.server import AdminServer  # noqa: E402
 from toolregistry_server.gateway import GatewayAdapter  # noqa: E402
 from toolregistry_server.gateway.admin import (  # noqa: E402
     SourceManagerHook,
@@ -550,7 +550,7 @@ class TestSourceManagerHook:
         assert manager.calls[0][1].url == "http://example.test/spec.json"
 
     def test_failed_write_is_reported(self):
-        from toolregistry.admin.source_hook import SourcePersistenceError
+        from toolregistry_server.admin.source_hook import SourcePersistenceError
 
         manager = _FakeSourceManager()
         manager.persisted = False
