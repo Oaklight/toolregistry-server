@@ -541,6 +541,48 @@ class TestAuth:
         assert json.loads(body) == 3
 
 
+class TestInstallAuth:
+    """The native gateway can own authentication outside the app."""
+
+    @pytest.mark.xfail(
+        reason="create_httpserver_app(install_auth=...) lands with native gateway",
+        strict=False,
+    )
+    def test_install_auth_false_skips_the_token_hook(self, route_table):
+        app = create_httpserver_app(route_table, tokens=["secret"], install_auth=False)
+        url = _serve(app)
+        status, _, body = _call(url, _path(route_table), {"a": 1, "b": 2})
+        assert status == 200
+        assert json.loads(body) == 3
+
+    @pytest.mark.xfail(
+        reason="create_httpserver_app(install_auth=...) lands with native gateway",
+        strict=False,
+    )
+    def test_scope_filtering_stays_active_without_the_auth_hook(self, route_table):
+        class DenyAll:
+            has_keys = True
+
+            def resolve(self, credential):
+                raise AssertionError("the outer dispatcher owns authentication")
+
+            def allows_route(self, principal, route):
+                return False
+
+            def filter_routes(self, principal, routes):
+                return []
+
+        app = create_httpserver_app(
+            route_table,
+            principal_resolver=DenyAll(),
+            install_auth=False,
+        )
+        url = _serve(app)
+        status, _, body = _call(url, _path(route_table), {"a": 1, "b": 2})
+        assert status == 403
+        assert "not permitted" in json.loads(body)["detail"]
+
+
 class TestEvents:
     def test_events_streams_a_change(self, server):
         url, _, table = server
