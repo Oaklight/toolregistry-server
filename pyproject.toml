@@ -33,14 +33,10 @@ keywords = [
     "agentic-ai",
     "toolregistry",
 ]
-# Core 0.21.0 is the floor.  The admin panel now lives in this package and
-# needs first_server_url (OpenAPI spec base URL) and ToolMetadata
-# max_result_tokens, neither of which 0.20.1 has; it also keeps the earlier
-# requirements of 0.20.1 (explicit local-file opt-in #376, non-finite
-# float/Decimal projection #135, netpolicy range fix #425, discovery
-# re-entrancy fix #428).  Agent Skills need a newer core than 0.21.0; the
-# panel degrades without them.
-dependencies = ["toolregistry>=0.21.0,<1.0.0"]
+# Core 0.22.0 is the floor: the server imports the post-layout module paths
+# (`toolregistry.tools.*`, `toolregistry.transport.*`, `toolregistry.executor.*`),
+# uses `ToolConfig.tool_parameters`, and relies on the gateway admin contract.
+dependencies = ["toolregistry>=0.22.0,<1.0.0"]
 
 [project.optional-dependencies]
 # The standalone ``openapi`` command runs on the vendored httpserver, and its

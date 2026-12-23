@@ -1386,7 +1386,7 @@ class TestOpenAPIRefresh:
         import dataclasses as dc
 
         from toolregistry.events import RefreshResult
-        from toolregistry.tool import Tool
+        from toolregistry.tools.tool import Tool
 
         from toolregistry_server import regex_guard
 

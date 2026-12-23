@@ -966,7 +966,7 @@ def test_a_failed_write_keeps_the_token_row(monkeypatch, tmp_path):
 
 def test_a_headers_for_failure_cannot_desynchronise_the_manager(monkeypatch, tmp_path):
     """One source must never abort a mutation or leave stale tool names."""
-    from toolregistry.tool import Tool
+    from toolregistry.tools.tool import Tool
 
     def fake_register(registry, source, *, oauth_headers=None):
         registry.register(

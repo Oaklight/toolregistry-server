@@ -8,7 +8,7 @@ import dataclasses
 
 import pytest
 from toolregistry import ToolRegistry
-from toolregistry.tool import Tool
+from toolregistry.tools.tool import Tool
 
 from toolregistry_server import RouteEntry, RouteTable
 from toolregistry_server.adapters.mcp._compat import get_field

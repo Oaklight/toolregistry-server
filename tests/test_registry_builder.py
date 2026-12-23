@@ -737,7 +737,7 @@ class TestApplyConfigMultiSource:
 def _tagged_registry(tags, name: str = "fs_tool"):
     """Return a registry holding one tool carrying *tags*."""
     from toolregistry import ToolRegistry
-    from toolregistry.tool import Tool, ToolMetadata
+    from toolregistry.tools.tool import Tool, ToolMetadata
 
     def fs_tool() -> str:
         """Read a file from disk."""
@@ -768,7 +768,7 @@ class TestProfileDisableReason:
     """The disable reason is client-visible, so it must stay neutral (#84)."""
 
     def test_builtin_profile_reason_does_not_name_the_profile(self):
-        from toolregistry.tool import ToolTag
+        from toolregistry.tools.tool import ToolTag
 
         from toolregistry_server.registry_builder import (
             PROFILE_DISABLE_REASON,
@@ -784,7 +784,7 @@ class TestProfileDisableReason:
         assert "profile" not in reason.lower()
 
     def test_config_profile_reason_does_not_name_the_profile(self):
-        from toolregistry.tool import ToolTag
+        from toolregistry.tools.tool import ToolTag
 
         from toolregistry_server.registry_builder import (
             PROFILE_DISABLE_REASON,
@@ -800,7 +800,7 @@ class TestProfileDisableReason:
         assert "edge" not in reason
 
     def test_config_profile_force_disable_reason_is_neutral(self):
-        from toolregistry.tool import ToolTag
+        from toolregistry.tools.tool import ToolTag
 
         from toolregistry_server.registry_builder import (
             PROFILE_DISABLE_REASON,
@@ -815,7 +815,7 @@ class TestProfileDisableReason:
 
     def test_mcp_client_error_does_not_leak_the_profile(self):
         """The message an MCP client sees stays free of the profile name."""
-        from toolregistry.tool import ToolTag
+        from toolregistry.tools.tool import ToolTag
 
         pytest.importorskip("mcp")
 
@@ -846,7 +846,7 @@ class TestProfileDisableReason:
 
     def test_profile_disabled_tool_is_not_discoverable(self):
         """A tool the profile disables must not be discoverable (#84)."""
-        from toolregistry.tool import ToolTag
+        from toolregistry.tools.tool import ToolTag
 
         from toolregistry_server.registry_builder import apply_profile
 
