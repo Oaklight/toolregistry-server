@@ -17,8 +17,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from toolregistry import ToolRegistry
-from toolregistry._netpolicy import UnsafeAddressError
 from toolregistry.config import MCPSource, OpenAPISource, PythonSource, load_config
+from toolregistry.netpolicy import UnsafeAddressError
 
 from toolregistry_server import PROFILE_DISABLE_REASON, RouteTable, apply_profile
 from toolregistry_server.source_manager import (

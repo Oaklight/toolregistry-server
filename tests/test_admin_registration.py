@@ -2,7 +2,7 @@
 
 These exercise the admin panel's Register section end to end over HTTP, but
 without reaching a real external service: the OpenAPI source is an inline
-spec, the Python source is this repository's own ``toolregistry._names``, and
+spec, the Python source is this repository's own ``toolregistry.tools.names``, and
 MCP is covered by its transport validation only.
 """
 
@@ -179,7 +179,7 @@ class TestSourcePreview:
         status, data = server_with_auth.request(
             "/api/sources/preview",
             "POST",
-            {"kind": "python", "module": "toolregistry._names"},
+            {"kind": "python", "module": "toolregistry.tools.names"},
             extra_headers=_AUTH_HEADERS,
         )
 
@@ -203,7 +203,7 @@ class TestSourcePreview:
         status, data = server.request(
             "/api/sources/preview",
             "POST",
-            {"kind": "python", "module": "toolregistry._names"},
+            {"kind": "python", "module": "toolregistry.tools.names"},
         )
 
         assert status == 403
@@ -213,7 +213,7 @@ class TestSourcePreview:
         status, data = server.request(
             "/api/sources/register",
             "POST",
-            {"kind": "python", "module": "toolregistry._names"},
+            {"kind": "python", "module": "toolregistry.tools.names"},
         )
 
         assert status == 403
@@ -1131,7 +1131,7 @@ class TestSourceRegistration:
             "POST",
             {
                 "kind": "python",
-                "module": "toolregistry._names",
+                "module": "toolregistry.tools.names",
                 "selected": ["normalize_tool_name"],
             },
             extra_headers=_AUTH_HEADERS,
@@ -1145,7 +1145,11 @@ class TestSourceRegistration:
         status, data = server_with_auth.request(
             "/api/sources/register",
             "POST",
-            {"kind": "python", "module": "toolregistry._names", "selected": ["nope"]},
+            {
+                "kind": "python",
+                "module": "toolregistry.tools.names",
+                "selected": ["nope"],
+            },
             extra_headers=_AUTH_HEADERS,
         )
 
