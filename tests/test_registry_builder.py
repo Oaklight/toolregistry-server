@@ -291,7 +291,7 @@ class TestRegisterOpenAPISource:
 
     def test_private_spec_url_is_refused_without_the_flag(self):
         """Core refuses before any connection; nothing is registered."""
-        from toolregistry.netpolicy import PrivateAddressError
+        from toolregistry.transport.netpolicy import PrivateAddressError
 
         registry = MagicMock()
         source = OpenAPISource(url="http://127.0.0.1:9/openapi.json")
