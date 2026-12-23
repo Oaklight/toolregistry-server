@@ -1,9 +1,13 @@
-# toolregistry-server
+<p align="center">
+  <h1 align="center">toolregistry-server</h1>
+</p>
 
-[![PyPI version](https://img.shields.io/pypi/v/toolregistry-server?color=green)](https://pypi.org/project/toolregistry-server/)
-[![TestPyPI version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Ftest.pypi.org%2Fpypi%2Ftoolregistry-server%2Fjson&query=%24.info.version&label=TestPyPI&color=orange)](https://test.pypi.org/project/toolregistry-server/)
-[![CI](https://github.com/Oaklight/toolregistry-server/actions/workflows/ci.yml/badge.svg)](https://github.com/Oaklight/toolregistry-server/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
+<p align="center">
+  <a href="https://pypi.org/project/toolregistry-server/"><img src="https://img.shields.io/pypi/v/toolregistry-server?color=green" alt="PyPI version"></a>
+  <a href="https://test.pypi.org/project/toolregistry-server/"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Ftest.pypi.org%2Fpypi%2Ftoolregistry-server%2Fjson&query=%24.info.version&label=TestPyPI&color=orange" alt="TestPyPI version"></a>
+  <a href="https://github.com/Oaklight/toolregistry-server/actions/workflows/ci.yml"><img src="https://github.com/Oaklight/toolregistry-server/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License: MIT"></a>
+</p>
 
 Define custom tools and serve them via OpenAPI or MCP interfaces. Built on [ToolRegistry](https://github.com/Oaklight/ToolRegistry).
 
