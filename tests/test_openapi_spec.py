@@ -6,7 +6,7 @@ import json
 
 import pytest
 from toolregistry import ToolRegistry
-from toolregistry.tool import Tool, ToolMetadata
+from toolregistry.tools.tool import Tool, ToolMetadata
 
 from toolregistry_server import RouteTable
 from toolregistry_server.adapters.openapi.spec import build_openapi_schema
@@ -390,7 +390,7 @@ class TestDeclaredHintExtensions:
 
     @staticmethod
     def _table(emit_derived: bool = False) -> RouteTable:
-        from toolregistry.tool import ToolMetadata, ToolTag
+        from toolregistry.tools.tool import ToolMetadata, ToolTag
 
         registry = ToolRegistry()
 

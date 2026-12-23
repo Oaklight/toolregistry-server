@@ -16,7 +16,7 @@ from io import StringIO
 import pytest
 from toolregistry import ToolRegistry
 from toolregistry.config import OpenAPISource
-from toolregistry.tool import Tool
+from toolregistry.tools.tool import Tool
 
 from toolregistry_server import RouteTable, regex_guard
 from toolregistry_server._vendor.structlog import (

@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 from mcp.server.lowlevel import Server
 from mcp.types import INVALID_PARAMS
-from toolregistry.tool import Tool
+from toolregistry.tools.tool import Tool
 
 from toolregistry_server import RouteEntry, RouteTable
 from toolregistry_server.adapters.mcp import route_table_to_mcp_server
@@ -2027,7 +2027,7 @@ class TestCallDeferred:
         import dataclasses
 
         from toolregistry import ToolRegistry
-        from toolregistry.tool import Tool
+        from toolregistry.tools.tool import Tool
 
         registry = ToolRegistry(tool_discovery=True)
 
@@ -2296,7 +2296,7 @@ def _core_has_execution_hints() -> bool:
     """
     from dataclasses import fields
 
-    from toolregistry.tool import ToolMetadata
+    from toolregistry.tools.tool import ToolMetadata
 
     return "read_only_hint" in {f.name for f in fields(ToolMetadata)}
 
@@ -2311,7 +2311,7 @@ class TestToolAnnotations:
     @pytest.fixture
     def annotated_table(self) -> RouteTable:
         from toolregistry import ToolRegistry
-        from toolregistry.tool import ToolMetadata, ToolTag
+        from toolregistry.tools.tool import ToolMetadata, ToolTag
 
         registry = ToolRegistry()
 
@@ -2582,7 +2582,7 @@ class TestRouteOverridesOnMCP:
     @pytest.fixture
     def table(self) -> RouteTable:
         from toolregistry import ToolRegistry
-        from toolregistry.tool import ToolMetadata
+        from toolregistry.tools.tool import ToolMetadata
 
         registry = ToolRegistry()
 
@@ -2599,7 +2599,7 @@ class TestRouteOverridesOnMCP:
     async def test_parameter_override_reaches_input_schema(self) -> None:
         """A proxy tool has no validation model, so the override is free."""
         from toolregistry import ToolRegistry
-        from toolregistry.tool import Tool
+        from toolregistry.tools.tool import Tool
 
         registry = ToolRegistry()
         registry.register(
@@ -2662,7 +2662,7 @@ class TestDeclaredHintsAreTheDefault:
     @staticmethod
     def _table(emit_derived: bool = False) -> RouteTable:
         from toolregistry import ToolRegistry
-        from toolregistry.tool import ToolMetadata, ToolTag
+        from toolregistry.tools.tool import ToolMetadata, ToolTag
 
         registry = ToolRegistry()
 

@@ -17,7 +17,7 @@ from io import StringIO
 
 import pytest
 from toolregistry import ToolRegistry
-from toolregistry.utils import ToolResultJSONEncoder
+from toolregistry.executor.serialisation import ToolResultJSONEncoder
 
 from toolregistry_server import RouteTable
 from toolregistry_server._vendor.structlog import (

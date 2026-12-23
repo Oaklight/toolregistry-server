@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 
 import pytest
 from toolregistry import ToolRegistry
-from toolregistry.tool import Tool, ToolMetadata
+from toolregistry.tools.tool import Tool, ToolMetadata
 
 from toolregistry_server import RouteTable
 from toolregistry_server.adapters.openapi.adapter import (
@@ -199,7 +199,7 @@ class TestValidateArguments:
 
     def test_proxy_tool_uses_json_schema(self, route_table):
 
-        from toolregistry.tool import Tool
+        from toolregistry.tools.tool import Tool
 
         def proxy(**kwargs):
             return kwargs
