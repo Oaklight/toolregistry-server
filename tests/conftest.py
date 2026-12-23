@@ -38,7 +38,7 @@ def stub_outbound_dns(monkeypatch):
     tests that use this fixture must not depend on real DNS.  Tests that
     exercise the outbound policy patch ``_netpolicy._resolve`` themselves.
     """
-    from toolregistry import _netpolicy
+    from toolregistry.transport import netpolicy as _netpolicy
 
     _netpolicy.clear_address_cache()
 
