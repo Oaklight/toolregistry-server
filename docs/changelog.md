@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **No official MCP SDK at runtime**: every MCP path now runs on the vendored zerodep `mcp_server` and `mcp` modules, including `hub-shim` (stdio server side and hub client side, over TCP or a Unix socket). `adapters/mcp/adapter.py`, `token_verifier.py` and `_compat.py` are removed. `route_table_to_mcp_server`, `MCPAdapter` and `run_stdio` / `run_sse` / `run_streamable_http` keep their signatures.
+- **Extras**: `mcp`, `openapi`, `gateway` and `all` are empty compatibility extras and install no third-party package. A new `mcp-sdk` extra installs the official `mcp>=1.22,<3` for users who want it; the SDK is used only for interoperability tests. Core's own MCP client (`register(..., source="mcp")`, the admin "register an MCP source" preview) still needs the SDK, so install `toolregistry-server[mcp-sdk]` for MCP sources.
+- **Core floor raised to `toolregistry>=0.22.1,<1.0.0`**: 0.22.1 hides `_ctx` from tool schemas and injects the execution context on every entry point.
+- **Shared execution entry**: native MCP and OpenAPI HTTP run tools through `toolregistry_server.execution.execute_route`: one per-client concurrency slot, `_session` and Core `_ctx` injection, one execution-log entry and attributed `tool call` log line. Synchronous tools now run on a dedicated worker pool instead of the event loop. A busy call's log entry records `ClientBusyTimeout` as its exception type.
+- **OpenAPI limiter and timeout**: the standalone `openapi` command and the gateway OpenAPI frontend now enforce the per-client concurrency limit (default 8 in flight, 30 s wait, then `429`), set with `--client-concurrency` and `--concurrency-timeout`. `--tool-timeout SECONDS` (also on `mcp`) bounds one call; OpenAPI answers `504`, MCP returns an error result. A timed-out synchronous tool keeps its worker thread until it returns and is asked to stop through its `ExecutionContext`.
+
+### Added
+
+- **Native `hub-shim`**: tested end to end over real stdio against a real local hub on TCP and on a Unix socket. The shim talks to the hub with the modern protocol, caps a hub response at 128 MiB, and checks the hub endpoint before each call to rediscover a restarted hub.
+- **SDK interoperability tests** run against the native server over stdio and streamable HTTP in a separate CI job (`mcp` 1.x and 2.x); the main test matrix runs without the SDK installed.
+- **Vendored zerodep updates**: `httpclient` 0.9.0 and `mcp` 0.5.0 add Unix-domain-socket (`uds=`) support; `sse` 0.4.3.
+
 ## [0.10.0] - 2026-12-23
 
 ### Changed
