@@ -768,13 +768,28 @@ def _httpserver_sse_endpoint(
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[str] = asyncio.Queue(maxsize=64)
         subscribers.add((queue, loop, principal))
+        subscriber = (queue, loop, principal)
+
+        def cleanup() -> None:
+            # Generator finally cannot run when an after-request hook replaces
+            # this response before its first iteration. The explicit background
+            # is idempotent and covers both that path and normal disconnects.
+            subscribers.discard(subscriber)
+
         return StreamingResponse(
             _generate(queue, loop, principal),
             content_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            background=cleanup,
         )
 
     return _events
+
+
+def _remove_listener(route_table: RouteTable, listener: Any) -> None:
+    """Remove a route listener once, including repeated app shutdown."""
+    with contextlib.suppress(ValueError):
+        route_table.remove_listener(listener)
 
 
 def _add_events_route(
@@ -796,7 +811,7 @@ def _add_events_route(
     subscribers: set[tuple[asyncio.Queue[str], asyncio.AbstractEventLoop, Any]] = set()
     listener = _httpserver_sse_listener(subscribers, route_table, principal_resolver)
     route_table.add_listener(listener)
-    app.on_shutdown(lambda: route_table.remove_listener(listener))
+    app.on_shutdown(lambda: _remove_listener(route_table, listener))
     app.get("/events")(
         _httpserver_sse_endpoint(subscribers, max_subscribers, principal_resolver)
     )
@@ -972,6 +987,7 @@ class _DetailEnvelopeApp(App):
         self,
         method,
         path,
+        raw_path,
         qs,
         headers,
         body,
@@ -981,8 +997,12 @@ class _DetailEnvelopeApp(App):
         reader=None,
         *,
         body_source=None,
+        body_state=None,
+        disconnect_on_eof=False,
+        disconnect_check_interval=0.1,
+        disconnect_cleanup_timeout=1.0,
     ) -> bool:
-        """Serve one request, draining a rejected streamed body afterwards.
+        """Serve one request with the current vendored body-state contract.
 
         A streamed route that crosses the transport cap has already lost its
         resumable body source (see :func:`_drain_rejected_stream`), so the
@@ -990,10 +1010,14 @@ class _DetailEnvelopeApp(App):
         the connection closes.  The flag is a ``ContextVar`` because this one
         :class:`App` serves every connection task concurrently.
         """
-        if body_source is None:
+        streaming = body_source is not None or (
+            body_state is not None and body_state.preload_required is False
+        )
+        if not streaming:
             return await super()._serve_one(
                 method,
                 path,
+                raw_path,
                 qs,
                 headers,
                 body,
@@ -1002,12 +1026,17 @@ class _DetailEnvelopeApp(App):
                 keep_alive,
                 reader,
                 body_source=body_source,
+                body_state=body_state,
+                disconnect_on_eof=disconnect_on_eof,
+                disconnect_check_interval=disconnect_check_interval,
+                disconnect_cleanup_timeout=disconnect_cleanup_timeout,
             )
         token = _STREAM_BODY_REJECTED.set(False)
         try:
             keep = await super()._serve_one(
                 method,
                 path,
+                raw_path,
                 qs,
                 headers,
                 body,
@@ -1016,6 +1045,10 @@ class _DetailEnvelopeApp(App):
                 keep_alive,
                 reader,
                 body_source=body_source,
+                body_state=body_state,
+                disconnect_on_eof=disconnect_on_eof,
+                disconnect_check_interval=disconnect_check_interval,
+                disconnect_cleanup_timeout=disconnect_cleanup_timeout,
             )
         finally:
             rejected = _STREAM_BODY_REJECTED.get()
@@ -1100,6 +1133,7 @@ def create_httpserver_app(
     regex_budget: float = DEFAULT_REGEX_BUDGET,
     principal_resolver: Any | None = None,
     openapi_auth: Any | None = None,
+    install_auth: bool = True,
 ) -> App:
     """Build a :class:`~httpserver.App` exposing the RouteTable.
 
@@ -1140,6 +1174,10 @@ def create_httpserver_app(
             :class:`~toolregistry_server.oauth.OpenAPIAuth`).  When set, its
             schemes and requirements replace the legacy bearer-only
             document; ``None`` keeps the previous behaviour.
+        install_auth: Install this app's bearer authentication hook.  A
+            composing gateway sets this to ``False`` when its root dispatcher
+            owns authentication and dynamic challenges; principal-based scope
+            filtering remains active.
 
     Returns:
         An :class:`~httpserver.App` with the tool routes, ``/tools``,
@@ -1204,7 +1242,7 @@ def create_httpserver_app(
 
     if enable_etag:
         _add_etag(app, route_table, principal_resolver)
-    if tokens or principal_resolver is not None:
+    if install_auth and (tokens or principal_resolver is not None):
         _add_auth(app, tokens or (), principal_resolver)
         if principal_resolver is not None:
             logger.info("API key scoping enabled; static tokens keep full access")

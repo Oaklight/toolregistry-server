@@ -1,5 +1,5 @@
 {
-  "generated_by": "zerodep 2026.12.18",
+  "generated_by": "zerodep 2026.12.23",
   "lock_version": 1,
   "modules": {
     "dotenv": {
@@ -10,13 +10,29 @@
       "upstream_hash": "96a25bac569969a26f9ca83869855b6480ca3aae433bd8873ec9f81f57d04a21",
       "version": "0.3.1"
     },
-    "httpserver": {
+    "httpclient": {
       "files": {
-        "httpserver.py": "9564fe44ccdc78071acb90517ae401836e60c13a56c52b2c39335c7183c61bb2"
+        "httpclient.py": "cf32ef215821dd58fa881d806debe0a3a21db64230ece060bf180b2dc0b37145"
       },
       "requested": true,
-      "upstream_hash": "451322d0d99049354bfa958d2cbbbb568624af8698ef8bbc461fe2589e90c4db",
-      "version": "0.9.1"
+      "upstream_hash": "d4717a888cfc2ffd9f047308888146e7fd5f49bb5505bfc42ca28baf5431d538",
+      "version": "0.8.3"
+    },
+    "httpserver": {
+      "files": {
+        "httpserver.py": "97ec9f8d5e995cf5fa5a02ac9c69758f1f00a8da6859281931853d244bbed0c8"
+      },
+      "requested": true,
+      "upstream_hash": "83acf53b0afcfc1633ee980c293bc33ec4c68db9e6b2e9c1c9d550eed38459b2",
+      "version": "0.10.1"
+    },
+    "jsonrpc": {
+      "files": {
+        "jsonrpc.py": "5d4844e81d2a046c13693c980bc393230b81a5b754ff4f8fbda5b96449d4eb16"
+      },
+      "requested": true,
+      "upstream_hash": "e4160619249af81dc2df1aee43ac97c571d21fb2ff973daaec27edb1f31a3056",
+      "version": "0.5.1"
     },
     "jsonschema": {
       "files": {
@@ -34,6 +50,22 @@
       "upstream_hash": "deb2c9124cdd44fc931e6c85950fb1cd2beb02f6ec92a71d2310ba0c3503b8ad",
       "version": "0.2.2"
     },
+    "mcp_server": {
+      "files": {
+        "mcp_server.py": "db45263d13d438864979b44605c4f45fce172117c6e52e17c11e55b161631902"
+      },
+      "requested": true,
+      "upstream_hash": "90ac57a922517e9d8d98fdb9e626bb5a660c9fca93fc21eae00caab1897e7a9e",
+      "version": "0.1.0"
+    },
+    "sse": {
+      "files": {
+        "sse.py": "7f65b5746dd6322558025538139283372a3cbf255b6e941c5be74598bfed7021"
+      },
+      "requested": true,
+      "upstream_hash": "e2ce1fac23e3ed473c4496ffc2352ca9eb6add9fc8f242808a1b7c16eadd973f",
+      "version": "0.4.2"
+    },
     "structlog": {
       "files": {
         "structlog.py": "6340d09bd07480fc691a61a64b323ba8d736c2c8fa5596ae3b455ac3fffc9d93"
@@ -44,7 +76,7 @@
     }
   },
   "source": {
-    "ref": "v2026.12.18",
+    "ref": "master",
     "repo": "Oaklight/zerodep"
   }
 }

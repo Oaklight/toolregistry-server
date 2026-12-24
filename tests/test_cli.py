@@ -1093,7 +1093,7 @@ class TestGatewayCommand:
         assert args.config is None
         assert args.tokens is None
         assert args.server_url is None
-        assert args.backend == "fastapi"
+        assert args.backend == "httpserver"
         assert args.openapi_path is None
         assert args.mcp_path is None
         assert args.sse_path is None
@@ -1184,7 +1184,7 @@ class TestGatewayCommand:
             socket_path=None,
             tokens_path=None,
             server_url=None,
-            backend="fastapi",
+            backend="httpserver",
             max_body_size=1_048_576,
             stream_max_body_size=0,
             regex_timeout=0.05,

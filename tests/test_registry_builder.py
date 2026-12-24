@@ -817,10 +817,7 @@ class TestProfileDisableReason:
         """The message an MCP client sees stays free of the profile name."""
         from toolregistry.tools.tool import ToolTag
 
-        pytest.importorskip("mcp")
-
         from toolregistry_server.adapters.mcp import route_table_to_mcp_server
-        from toolregistry_server.adapters.mcp._compat import create_test_client
         from toolregistry_server.registry_builder import apply_profile
         from toolregistry_server.route_table import RouteTable
 
@@ -829,18 +826,24 @@ class TestProfileDisableReason:
         server = route_table_to_mcp_server(RouteTable(registry))
 
         async def _call():
-            async with create_test_client(server) as client:
-                return await client.call_tool("fs_tool", {})
+            try:
+                return await server.handle_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": "fs_tool", "arguments": {}},
+                    },
+                    protocol_version="2025-11-25",
+                    session_id="profile-test",
+                )
+            finally:
+                await server.aclose()
 
-        # A disabled tool is a protocol error, so the client raises.  Which
-        # exception arrives depends on the SDK: v1 propagates ``McpError``
-        # directly, v2 runs the session in an anyio task group and the error
-        # comes back wrapped in an ``ExceptionGroup``.  Either way the text
-        # the caller sees is what must stay free of the profile name.
-        with pytest.raises(Exception) as exc_info:
-            asyncio.run(_call())
-
-        message = _error_text(exc_info.value)
+        # Native dispatch returns the protocol error to the client. Its text,
+        # not an SDK transport exception, is the behavior under test.
+        response = asyncio.run(_call())
+        message = response["error"]["message"]
         assert "remote" not in message
         assert "disabled" in message.lower()
 

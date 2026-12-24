@@ -105,13 +105,10 @@ def _isolated_options(options: Mapping[str, Any]) -> dict[str, Any]:
 
 
 class _Termination:
-    """Absorb uvicorn's SIGTERM re-raise and forward the request to the server.
+    """Remember termination until the native server can be shut down.
 
-    uvicorn restores the previous handler and re-raises a captured signal at
-    the end of ``serve()``.  With the default handler the process would die
-    before the hub retires its endpoint and pid file, so this handler is
-    installed first.  A signal that arrives before the server exists is
-    remembered and applied by :meth:`attach`.
+    A signal that arrives before the listener exists is remembered and applied
+    by :meth:`attach`, allowing the hub to retire its endpoint and pid file.
     """
 
     def __init__(self) -> None:
@@ -121,13 +118,13 @@ class _Termination:
     def __call__(self, signum: int, frame: Any) -> None:
         self.requested = True
         if self._server is not None:
-            self._server.should_exit = True
+            self._server.shutdown()
 
     def attach(self, server: Any) -> None:
         """Remember *server* and obey a signal that arrived earlier."""
         self._server = server
         if self.requested:
-            server.should_exit = True
+            server.shutdown()
 
 
 def _require_posix(action: str) -> None:
@@ -491,12 +488,9 @@ def _serve_hub(
     termination: _Termination | None = None,
 ) -> int:
     """Build and serve the gateway, publishing the endpoint once bound."""
-    backend = options.get("backend", "fastapi")
-    if backend == "httpserver":
-        raise ValueError(
-            "a local hub needs the ASGI backend; the httpserver backend "
-            "cannot report the bound address or serve MCP transports"
-        )
+    backend = options.get("backend", "httpserver")
+    if backend != "httpserver":
+        raise ValueError("a local hub requires the native httpserver backend")
     gateway = app.create_gateway(**dict(options))
     clock = ActivityClock()
     gateway.set_activity_hook(clock.touch)
@@ -548,17 +542,17 @@ async def _idle_watchdog(
     idle_timeout: float,
     interval: float = 1.0,
 ) -> None:
-    """Ask uvicorn to exit after *idle_timeout* seconds without activity."""
-    while not server.should_exit:
+    """Stop the native server after *idle_timeout* seconds without activity."""
+    while server._serving:
         await asyncio.sleep(interval)
-        if server.should_exit:
+        if not server._serving:
             return
         if gateway.open_session_count():
             clock.touch()
             continue
         if clock.idle_for() >= idle_timeout:
             logger.info(f"Local hub idle for {clock.idle_for():.0f}s; shutting down")
-            server.should_exit = True
+            server.shutdown()
             return
 
 

@@ -29,7 +29,6 @@ keywords = [
     "mcp",
     "mcp-server",
     "openapi",
-    "fastapi",
     "agentic-ai",
     "toolregistry",
 ]
@@ -44,13 +43,9 @@ dependencies = ["toolregistry>=0.22.0,<1.0.0"]
 # needs no third-party package at all.  It is kept so an install that names it
 # keeps working.
 openapi = []
-# FastAPI and uvicorn are needed only by the gateway's ASGI backend.  The
-# httpserver gateway backend and the whole standalone OpenAPI server work
-# without them.
-gateway = [
-    "fastapi>=0.119.0",
-    "uvicorn[standard]>=0.24.0",
-]
+# Kept as a compatibility extra.  Gateway and standalone HTTP transports use
+# vendored zerodep modules and need no third-party server packages.
+gateway = []
 # Floor raised from 1.17.0: mcp < 1.22 imports a pydantic internal that
 # pydantic 2.12+ removed, so those versions fail at import with a current
 # pydantic (see #95).
@@ -60,7 +55,7 @@ mcp = ["mcp>=1.22.0,<3"]
 # per-match timeout and a per-request budget.  Kept out of ``all`` so the
 # default test matrix keeps covering the no-regex fallback.
 regex = ["regex>=2024.4.16"]
-all = ["toolregistry-server[gateway]", "toolregistry-server[mcp]"]
+all = ["toolregistry-server[mcp]"]
 dev = [
     # The tests mint RS256 tokens with PyJWT; the server verifies them with
     # the vendored ``jwt`` module, so PyJWT is a test-only dependency.
