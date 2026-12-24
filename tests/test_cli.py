@@ -2,6 +2,7 @@
 
 import argparse
 import dataclasses
+import importlib.util
 import io
 import tempfile
 from pathlib import Path
@@ -10,6 +11,13 @@ from unittest.mock import patch
 import pytest
 
 from toolregistry_server.cli import CLI, main, print_banner
+
+# ``gateway.shim`` is still built on the official SDK (optional ``mcp-sdk``
+# extra).  TODO(mcp-sdk-removal): drop this mark when the shim is rewritten.
+requires_sdk_shim = pytest.mark.skipif(
+    importlib.util.find_spec("mcp") is None,
+    reason="the stdio hub shim needs the optional mcp-sdk extra",
+)
 
 
 class TestCreateParser:
@@ -1358,6 +1366,7 @@ class TestHubShimCommand:
         assert args.connect_timeout == 2.0
         assert args.spawn is False
 
+    @requires_sdk_shim
     @patch("toolregistry_server.gateway.shim.run_stdio", return_value=0)
     def test_dispatch_builds_the_shim_config(self, mock_run):
         main(
@@ -1382,6 +1391,7 @@ class TestHubShimCommand:
         assert config.connect_timeout == 2.0
         assert config.spawn is False
 
+    @requires_sdk_shim
     def test_dispatch_does_not_need_a_config(self):
         """An operator-started hub is found through the endpoint document."""
         with patch("toolregistry_server.gateway.shim.run_stdio", return_value=0) as run:
@@ -1389,6 +1399,7 @@ class TestHubShimCommand:
 
         assert run.call_args.args[0].config_path is None
 
+    @requires_sdk_shim
     def test_a_shim_error_exits_one(self):
         from toolregistry_server.gateway.shim import ShimError
 
@@ -1456,6 +1467,7 @@ class TestClientIsolationFlags:
         options = mock_ensure.call_args.args[1]
         assert options["keys_db"] == "/tmp/keys.db"
 
+    @requires_sdk_shim
     @patch("toolregistry_server.gateway.shim.run_stdio", return_value=0)
     def test_hub_shim_passes_its_key_and_store(self, mock_run, monkeypatch):
         monkeypatch.delenv("TOOLREGISTRY_HUB_KEY", raising=False)
@@ -1474,6 +1486,7 @@ class TestClientIsolationFlags:
         assert config.key_file == "/tmp/hub.key"
         assert config.key is None
 
+    @requires_sdk_shim
     @patch("toolregistry_server.gateway.shim.run_stdio", return_value=0)
     def test_hub_shim_reads_the_key_from_the_environment(self, mock_run, monkeypatch):
         monkeypatch.setenv("TOOLREGISTRY_HUB_KEY", "trk_from_env")
@@ -1481,6 +1494,7 @@ class TestClientIsolationFlags:
 
         assert mock_run.call_args.args[0].key == "trk_from_env"
 
+    @requires_sdk_shim
     @patch("toolregistry_server.gateway.shim.run_stdio", return_value=0)
     def test_an_explicit_key_file_wins_over_the_environment(
         self, mock_run, monkeypatch
