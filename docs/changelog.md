@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-23
+
 ### Changed
 
 - **Native zerodep gateway**: `GatewayAdapter` and the standalone HTTP servers now use only the vendored zerodep `httpserver` and native MCP transports. The FastAPI/Starlette/Uvicorn gateway backend and `gateway/openapi_asgi.py` are removed; gateway `--backend` accepts only `httpserver`.
