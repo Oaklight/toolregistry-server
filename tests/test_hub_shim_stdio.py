@@ -271,6 +271,11 @@ class TestNativeShimOverStdio:
             assert await shim.close() == 0
 
 
+def _either(item, snake: str, camel: str):
+    """Read a field from an SDK model: v2 spells it snake_case, v1 camelCase."""
+    return getattr(item, snake) if hasattr(item, snake) else getattr(item, camel)
+
+
 class TestSdkClientInterop:
     """The official SDK client drives the native shim."""
 
@@ -293,12 +298,18 @@ class TestSdkClientInterop:
                 ClientSession(read, write) as session,
             ):
                 init = await session.initialize()
-                assert init.serverInfo.name == "toolregistry-hub-shim"
-                assert init.capabilities.tools.listChanged is True
+                assert (
+                    _either(init, "server_info", "serverInfo").name
+                    == "toolregistry-hub-shim"
+                )
+                assert (
+                    _either(init.capabilities.tools, "list_changed", "listChanged")
+                    is True
+                )
 
                 tools = await session.list_tools()
                 assert [tool.name for tool in tools.tools] == ["add"]
 
                 result = await session.call_tool("add", {"a": 2, "b": 3})
-                assert result.isError is False
+                assert _either(result, "is_error", "isError") is False
                 assert "5" in "".join(b.text for b in result.content)
