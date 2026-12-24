@@ -21,12 +21,14 @@ slot, like the handler itself.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import inspect
+import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -52,15 +54,26 @@ TOOL_THREADS = 32
 Prepare = Callable[[Any, dict[str, Any], bool], dict[str, Any]]
 
 _executor: ThreadPoolExecutor | None = None
+_executor_lock = threading.Lock()
+#: Releases scheduled for slots whose worker thread outlived its call.
+_pending_releases: set[asyncio.Task[Any]] = set()
 
 
 def _tool_executor() -> ThreadPoolExecutor:
     global _executor
-    if _executor is None:
-        _executor = ThreadPoolExecutor(
-            max_workers=TOOL_THREADS, thread_name_prefix="trs-tool"
-        )
-    return _executor
+    with _executor_lock:
+        if _executor is None:
+            _executor = ThreadPoolExecutor(
+                max_workers=TOOL_THREADS, thread_name_prefix="trs-tool"
+            )
+        return _executor
+
+
+@dataclass
+class _Flight:
+    """Bookkeeping for one call: the worker thread, once a sync tool started."""
+
+    worker: Future[Any] | None = None
 
 
 class RouteTimeout(RuntimeError):
@@ -135,18 +148,22 @@ def _resolve(
 
 
 async def _call(
-    route: Any, handler: Callable[..., Any], arguments: dict[str, Any], ctx: Any
+    route: Any,
+    handler: Callable[..., Any],
+    arguments: dict[str, Any],
+    ctx: Any,
+    flight: _Flight,
 ) -> Any:
     """Run the handler: awaited when async, on a worker thread otherwise."""
     if ctx is not None and _wants_context(handler):
         arguments[CONTEXT_PARAM] = ctx
     if route.is_async:
         return await handler(**arguments)
-    loop = asyncio.get_running_loop()
     run = contextvars.copy_context().run
-    result = await loop.run_in_executor(
-        _tool_executor(), functools.partial(run, handler, **arguments)
+    flight.worker = _tool_executor().submit(
+        functools.partial(run, handler, **arguments)
     )
+    result = await asyncio.wrap_future(flight.worker)
     # A wrapper can hand back a coroutine for a sync function when it sees a
     # loop; await it so the caller always gets the value.
     if inspect.isawaitable(result):
@@ -162,25 +179,64 @@ async def _run(
     sessions: SessionManager | None,
     prepare: Prepare | None,
     timeout: float | None,
+    flight: _Flight,
 ) -> Any:
     handler, arguments = _resolve(route, arguments, session_ctx, sessions, prepare)
     ctx = _new_context()
-    call = _call(route, handler, arguments, ctx)
+    task = asyncio.ensure_future(_call(route, handler, arguments, ctx, flight))
     try:
         if timeout is None:
-            return await call
-        # ``asyncio.timeout`` is 3.11+; ``wait_for`` keeps 3.10 working.
-        task = asyncio.ensure_future(call)
+            return await task
         done, _ = await asyncio.wait({task}, timeout=timeout)
         if not done:
             task.cancel()
             _request_cancel(ctx)
+            await asyncio.gather(task, return_exceptions=True)
             raise RouteTimeout(tool_name, timeout)
         return task.result()
     except asyncio.CancelledError:
         # The transport dropped the call (client gone, session closed).
+        task.cancel()
         _request_cancel(ctx)
         raise
+
+
+def _defer_release(stack: contextlib.AsyncExitStack, worker: Future[Any]) -> None:
+    """Free the client's slot only when an abandoned worker thread returns.
+
+    A synchronous tool cannot be killed.  Releasing its slot at the timeout
+    would let one client pile up blocked threads without limit and starve
+    the shared pool.
+    """
+    loop = asyncio.get_running_loop()
+
+    def release() -> None:
+        task = loop.create_task(stack.aclose())
+        _pending_releases.add(task)
+        task.add_done_callback(_pending_releases.discard)
+
+    def on_done(_future: Future[Any]) -> None:
+        with contextlib.suppress(RuntimeError):  # loop already closed
+            loop.call_soon_threadsafe(release)
+
+    worker.add_done_callback(on_done)
+
+
+async def _release_slot(
+    stack: contextlib.AsyncExitStack, flight: _Flight, exc: BaseException | None
+) -> None:
+    worker = flight.worker
+    if worker is not None and not worker.done():
+        _defer_release(stack, worker)
+        return
+    if exc is None:
+        await stack.aclose()
+        return
+    try:
+        await stack.__aexit__(type(exc), exc, exc.__traceback__)
+    except BaseException as raised:
+        if raised is not exc:
+            raise
 
 
 async def execute_route(
@@ -224,36 +280,34 @@ async def execute_route(
         Exception: Whatever *prepare* or the handler raised, unchanged.
     """
     name = tool_name or getattr(route, "tool_name", None) or "<unknown>"
+    logged = {k: v for k, v in arguments.items() if k != CONTEXT_PARAM}
     entered = started = time.monotonic()
     executed = False
     outcome = "ok"
     error: BaseException | None = None
     result: Any = None
+    flight = _Flight()
+    stack = contextlib.AsyncExitStack()
     try:
-        if limiter is None:
-            executed = True
-            result = await _run(
-                route, name, arguments, session_ctx, sessions, prepare, timeout
-            )
-        else:
-            async with limiter.slot(principal):
-                started = time.monotonic()
-                executed = True
-                result = await _run(
-                    route, name, arguments, session_ctx, sessions, prepare, timeout
-                )
+        if limiter is not None:
+            await stack.enter_async_context(limiter.slot(principal))
+            started = time.monotonic()
+        executed = True
+        result = await _run(
+            route, name, arguments, session_ctx, sessions, prepare, timeout, flight
+        )
         return RouteExecution(result, started)
     except BaseException as exc:
-        outcome = (
-            "busy" if isinstance(exc, ClientBusyTimeout) and not executed else "error"
-        )
         error = exc
+        busy = isinstance(exc, ClientBusyTimeout) and not executed
+        outcome = "busy" if busy else "error"
         raise
     finally:
+        await _release_slot(stack, flight, error)
         _log_call(
             registry,
             name,
-            arguments,
+            logged,
             principal,
             outcome,
             entered,
