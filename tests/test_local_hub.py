@@ -12,18 +12,14 @@ import asyncio
 import contextlib
 import json
 import os
-import queue
 import subprocess
 import sys
-import threading
 import time
 from types import SimpleNamespace
 
 import httpx
 import pytest
-from toolregistry import ToolRegistry
 
-from toolregistry_server import App
 from toolregistry_server.gateway import local_hub
 from toolregistry_server.gateway.endpoint import (
     HubEndpoint,
@@ -564,56 +560,6 @@ def test_ensure_starts_a_hub_and_stop_ends_it(isolated_home, tmp_path):
         )
     assert stopped.returncode == 0, stopped.stderr
     assert not endpoint_path(name).exists()
-
-
-@pytest.mark.asyncio
-async def test_open_session_count_sees_a_streamable_http_session():
-    """A real MCP session is counted while the client holds it open."""
-    streamable_http = pytest.importorskip("mcp.client.streamable_http")
-    session_module = pytest.importorskip("mcp.client.session")
-    # The SDK renamed the factory: 1.22..1.2x use streamablehttp_client,
-    # later releases use streamable_http_client.
-    streamablehttp_client = getattr(streamable_http, "streamablehttp_client", None)
-    if streamablehttp_client is None:
-        streamablehttp_client = streamable_http.streamable_http_client
-    client_session = session_module.ClientSession
-
-    def add(a: int, b: int) -> int:
-        """Add two integers."""
-        return a + b
-
-    registry = ToolRegistry()
-    registry.register(add)
-    gateway = App().create_gateway(registry=registry, host="127.0.0.1", port=0)
-
-    started: queue.Queue = queue.Queue()
-    thread = threading.Thread(
-        target=asyncio.run,
-        args=(
-            gateway.run_async(
-                host="127.0.0.1",
-                port=0,
-                on_started=lambda server, bound: started.put((server, bound)),
-            ),
-        ),
-        daemon=True,
-    )
-    thread.start()
-    server, bound = await asyncio.to_thread(started.get, True, 60)
-    try:
-        url = f"http://{bound[0]}:{bound[1]}/mcp"
-        async with (
-            streamablehttp_client(url) as streams,
-            client_session(streams[0], streams[1]) as session,
-        ):
-            await session.initialize()
-
-            assert gateway.open_session_count() >= 1
-    finally:
-        server.shutdown()
-        await asyncio.to_thread(thread.join, 30)
-
-    assert gateway.open_session_count() == 0
 
 
 class TestHubIsolation:

@@ -21,8 +21,10 @@ Example:
     ```
 
 Note:
-    This module requires the 'mcp' extra to be installed:
-    pip install toolregistry-server[mcp]
+    The server runs on the vendored native MCP implementation and needs no
+    third-party MCP package.  The official ``mcp`` SDK is optional and is
+    used only as an interoperability client in the test suite
+    (``pip install toolregistry-server[mcp-sdk]``).
 """
 
 import argparse
