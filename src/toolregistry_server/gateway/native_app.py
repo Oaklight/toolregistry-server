@@ -449,19 +449,19 @@ async def _drain_unread_body(
     max_body_size: int,
 ) -> None:
     """Drain one unread request body within the native rejection budgets."""
-    budget = _REJECT_DRAIN_FACTOR * max_body_size
-    if budget <= 0:
-        return
     length = state.content_length
     chunked = headers.get("transfer-encoding", "").lower() == "chunked"
     try:
         if length is not None:
             remaining = max(0, length - state.bytes_received)
-            if 0 < remaining <= budget:
+            if remaining > 0:
                 await asyncio.wait_for(
                     _discard_exact(reader, remaining), timeout=_REJECT_DRAIN_TIMEOUT
                 )
         elif chunked:
+            budget = _REJECT_DRAIN_FACTOR * max_body_size
+            if budget <= 0:
+                return
             await asyncio.wait_for(
                 _drain_chunked_frames(reader, state.pending_chunk_size or 0, budget),
                 timeout=_REJECT_DRAIN_TIMEOUT,
