@@ -127,8 +127,8 @@ async def test_open_session_count_sees_a_streamable_http_session():
     assert gateway.open_session_count() == 0
 
 
-async def test_sdk_client_over_stdio(tmp_path):
-    from mcp.client.stdio import StdioServerParameters, stdio_client
+def _stdio_params(tmp_path):
+    from mcp.client.stdio import StdioServerParameters
 
     script = tmp_path / "serve_stdio.py"
     script.write_text(
@@ -158,23 +158,55 @@ async def test_sdk_client_over_stdio(tmp_path):
             """
         )
     )
-    params = StdioServerParameters(command=sys.executable, args=[str(script)])
+    return StdioServerParameters(command=sys.executable, args=[str(script)])
+
+
+def _protocol_error_types() -> tuple[type[BaseException], ...]:
+    from mcp.shared import exceptions
+
+    return tuple(
+        getattr(exceptions, name)
+        for name in ("MCPError", "McpError")
+        if hasattr(exceptions, name)
+    )
+
+
+async def test_sdk_client_over_stdio(tmp_path):
+    from mcp.client.stdio import stdio_client
+
     client_session = _client_session()
     async with (
-        stdio_client(params) as streams,
+        stdio_client(_stdio_params(tmp_path)) as streams,
         client_session(streams[0], streams[1]) as session,
     ):
         await _exercise(session)
 
 
-async def test_sdk_client_gets_a_protocol_error_for_an_unknown_tool():
+async def test_sdk_client_gets_a_protocol_error_for_an_unknown_tool_over_stdio(
+    tmp_path,
+):
+    from mcp.client.stdio import stdio_client
+
+    client_session = _client_session()
+    async with (
+        stdio_client(_stdio_params(tmp_path)) as streams,
+        client_session(streams[0], streams[1]) as session,
+    ):
+        await session.initialize()
+        with pytest.raises(_protocol_error_types()):
+            await session.call_tool("does_not_exist", {})
+
+
+async def test_sdk_client_gets_a_protocol_error_for_an_unknown_tool_over_http():
+    """The native server answers ``-32602`` with HTTP 400 (spec 2026-07-28).
+
+    SDK 1.x raises that status from its transport task instead of surfacing
+    the JSON-RPC error, so this case only holds for SDK 2.x.
+    """
     from mcp.shared import exceptions
 
-    error_types = tuple(
-        getattr(exceptions, name)
-        for name in ("MCPError", "McpError")
-        if hasattr(exceptions, name)
-    )
+    if not hasattr(exceptions, "MCPError"):
+        pytest.skip("SDK 1.x does not surface JSON-RPC errors sent with HTTP 400")
     client_session = _client_session()
     async with (
         _running_gateway(_registry()) as (_gateway, url),
@@ -182,5 +214,5 @@ async def test_sdk_client_gets_a_protocol_error_for_an_unknown_tool():
         client_session(streams[0], streams[1]) as session,
     ):
         await session.initialize()
-        with pytest.raises(error_types):
+        with pytest.raises(_protocol_error_types()):
             await session.call_tool("does_not_exist", {})
