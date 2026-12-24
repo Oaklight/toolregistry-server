@@ -133,6 +133,22 @@ jobs:
   # pyproject.toml.  A failure here means an unreleased core change would
   # break this server, so it must be fixed or coordinated before that core
   # release lands.
+  # Branch protection requires a check named ``test-mcp-v1``.  The SDK
+  # interoperability legs moved to ``test-sdk-interop``; this gate keeps the
+  # required name and passes only when every leg passed (or was skipped for a
+  # change that touches no code).
+  test-mcp-v1:
+    needs: test-sdk-interop
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the SDK interoperability legs
+        run: |
+          result="${{ needs.test-sdk-interop.result }}"
+          echo "test-sdk-interop: $result"
+          [ "$result" = success ] || [ "$result" = skipped ]
+
   test-core-master:
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
