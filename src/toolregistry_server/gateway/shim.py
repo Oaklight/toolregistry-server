@@ -314,7 +314,7 @@ class HubConnection:
             )
         except Exception as exc:
             logger.warning(f"hub tools/list failed: {_describe_exception(exc)}")
-            await self._drop()
+            await self._drop_if_current(session)
             self._schedule_reconnect()
             self._served = tool_fingerprint([])
             return []
@@ -344,11 +344,30 @@ class HubConnection:
         session = self._session
         try:
             return await self._call(session, name, dict(arguments or {}))
+        except mcp_client.MCPJSONRPCError as exc:
+            # The hub answered; the session is healthy.  Hand the hub's own
+            # error to the client instead of tearing down a session that
+            # other in-flight calls share.
+            logger.warning(f"hub call {name!r} refused: {_describe_exception(exc)}")
+            raise MCPError(exc.code, str(exc)) from exc
+        except mcp_client.MCPHTTPError as exc:
+            if isinstance(exc, mcp_client.MCPSessionExpired):
+                await self._drop_if_current(session)
+                self._schedule_reconnect()
+                raise _unavailable(self._config, str(exc)) from exc
+            logger.warning(f"hub call {name!r} refused: {_describe_exception(exc)}")
+            raise MCPError(HUB_ERROR_CODE, f"hub refused the call: {exc}") from exc
         except Exception as exc:
             logger.warning(f"hub call {name!r} failed: {_describe_exception(exc)}")
-            await self._drop()
+            await self._drop_if_current(session)
             self._schedule_reconnect()
             raise _unavailable(self._config, str(exc)) from exc
+
+    async def _drop_if_current(self, session: Any) -> None:
+        """Drop *session* unless a reconnect already replaced it."""
+        async with self._lock:
+            if self._session is session:
+                await self._drop()
 
     @staticmethod
     async def _call(session: Any, name: str, arguments: dict[str, Any]) -> Any:

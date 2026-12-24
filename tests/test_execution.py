@@ -160,6 +160,75 @@ def test_tool_raised_timeout_is_not_a_route_timeout():
         run(execute_route(_route(handler), {}, registry=_Registry(), timeout=5))
 
 
+def test_a_timed_out_sync_tool_keeps_its_slot_until_the_thread_returns():
+    release = threading.Event()
+
+    def blocker():
+        release.wait(5)
+
+    def quick():
+        return "ok"
+
+    async def scenario():
+        limiter = ClientLimiter(1, 0.1)
+        registry = _Registry()
+        with pytest.raises(RouteTimeout):
+            await execute_route(
+                _route(blocker), {}, registry=registry, limiter=limiter, timeout=0.05
+            )
+        # The thread is still blocked, so the single slot is still taken.
+        with pytest.raises(ClientBusyTimeout):
+            await execute_route(_route(quick), {}, registry=registry, limiter=limiter)
+        release.set()
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            if limiter.snapshot() == [] or all(
+                row.get("active") == 0 for row in limiter.snapshot()
+            ):
+                break
+        done = await execute_route(
+            _route(quick), {}, registry=registry, limiter=ClientLimiter(1, 1.0)
+        )
+        assert done.result == "ok"
+        assert all(row.get("active") == 0 for row in limiter.snapshot())
+
+    run(scenario())
+
+
+def test_outer_cancellation_cancels_the_handler_when_a_timeout_is_set():
+    state = {"cancelled": False}
+
+    async def handler():
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            state["cancelled"] = True
+            raise
+
+    async def scenario():
+        call = asyncio.ensure_future(
+            execute_route(
+                _route(handler, is_async=True), {}, registry=_Registry(), timeout=60
+            )
+        )
+        await asyncio.sleep(0.05)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        await asyncio.sleep(0.05)
+
+    run(scenario())
+    assert state["cancelled"] is True
+
+
+def test_a_client_supplied_ctx_is_not_written_to_the_execution_log():
+    registry = _Registry()
+    run(
+        execute_route(_route(lambda x: x), {"x": 1, "_ctx": "spoof"}, registry=registry)
+    )
+    assert "_ctx" not in registry.log.entries[0].arguments
+
+
 # -- OpenAPI frontend, over a real socket ----------------------------------
 
 
