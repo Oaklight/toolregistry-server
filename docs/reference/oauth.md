@@ -102,14 +102,14 @@ configured audience.
 
 Swagger UI finishes the authorization-code flow by opening
 `oauth2-redirect.html` next to the documentation page. The OpenAPI frontend
-serves that page itself, on both backends:
+serves that page itself on the native `httpserver`:
 
-| Backend | Page | Swagger UI setting |
-|---------|------|--------------------|
-| Standalone `openapi` (`httpserver`) | `GET /oauth2-redirect.html` at the listener root | `/docs` sets `oauth2RedirectUrl` to the relative `oauth2-redirect.html` |
-| `gateway` (ASGI) | `GET <openapi path>/oauth2-redirect.html`, for example `/openapi/oauth2-redirect.html` | `/docs` sets `oauth2RedirectUrl` to `<openapi path>/oauth2-redirect.html` and the document URL to `<openapi path>/openapi.json` |
+| Serving path | Page | Swagger UI setting |
+|--------------|------|--------------------|
+| Standalone `openapi` | `GET /oauth2-redirect.html` at the listener root | `/docs` sets `oauth2RedirectUrl` to the relative `oauth2-redirect.html` |
+| `gateway` | `GET <openapi path>/oauth2-redirect.html`, for example `/openapi/oauth2-redirect.html` | `/docs` sets `oauth2RedirectUrl` to `<openapi path>/oauth2-redirect.html` and the document URL to `<openapi path>/openapi.json` |
 
-Both follow the configured path, so `--openapi-path /rest` moves the page to
+Both follow the configured path, so `--openapi-path /rest` moves the gateway page to
 `/rest/oauth2-redirect.html`. The gateway answers the path before its bearer
 wrapper, and the standalone route is exempt from its token check.
 
@@ -388,7 +388,7 @@ it.
 
 The comparison is textual, and the browser normalises the URL it sends: the
 host is lowercased and a default port is dropped. Write the entry in that
-normalised form (`https://panel.example.com/ext/gateway/oauth/callback`, not
+normalised form (`https://panel.example.com/admin/ext/gateway/oauth/callback` with the default gateway mount, not
 `https://Panel.Example.com:443/...`), or the callback is refused.
 
 Every OAuth request the server makes on its own behalf — discovery, JWKS,
@@ -413,8 +413,8 @@ connection needs a transport that accepts one; the OAuth clients use
 
 The gateway panel drives the authorization-code flow. A source with
 `reauth_required` shows an **Authorize** button, which calls
-`POST /ext/gateway/sources/<id>/authorize` with the panel's callback URL,
-`<panel origin>/ext/gateway/oauth/callback`. List that exact URL in the
+`POST /admin/ext/gateway/sources/<id>/authorize` with the default gateway mount and the panel's callback URL,
+`<panel origin>/admin/ext/gateway/oauth/callback`. List that exact URL in the
 entry's `redirect_uris` and register it at the authorization server. The
 callback completes the exchange, retries the source, and answers with a small
 HTML page that echoes neither the code nor a token. Without an `oauth.clients`

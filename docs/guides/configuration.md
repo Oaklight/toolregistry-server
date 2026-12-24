@@ -341,7 +341,8 @@ cross-process coordination.
 ## Gateway Frontends
 
 The `gateway` subcommand serves the OpenAPI adapter, both MCP HTTP transports
-and the operator admin panel from one process and one listener:
+and the optional operator admin panel from one native zerodep `httpserver`
+process and listener:
 
 ```bash
 toolregistry-server gateway --config tools.yaml --port 8000
@@ -381,14 +382,11 @@ process. The enable flag is read on every request: disabling a frontend makes
 its path answer `404` immediately, without a restart and without affecting the
 other frontends. Changing a path also applies to the next request.
 
-One `StreamableHTTPSessionManager` is created when the ASGI lifespan starts and
-closed when it stops. Enabling or disabling the MCP frontend does not rebuild
-it. The gateway always serves all enabled frontends from one ASGI application,
-so multiple frontends require the default `fastapi` backend;
-`--backend httpserver` is rejected when more than one frontend is enabled and
-can serve only the openapi frontend. That backend serves OpenAPI at the
-listener root, so an openapi path override is rejected rather than silently
-ignored.
+The native MCP dispatcher and its session manager start with the gateway and
+close on shutdown. Enabling or disabling an MCP frontend does not rebuild them.
+All four frontends share the same native application. `--backend` accepts only
+`httpserver`; the former FastAPI/Starlette/Uvicorn ASGI backend and
+`gateway/openapi_asgi.py` are removed.
 
 `--tokens` (and `API_BEARER_TOKEN`) protect the OpenAPI and MCP frontends
 with the same token set. The admin panel is deliberately outside that set:
@@ -400,8 +398,8 @@ path.
 ### Admin panel
 
 `--admin` enables the panel and `--admin-path` changes its mount. The panel is
-the core ToolRegistry admin UI, so it uses the core panel's own token and
-session authentication, not the gateway bearer tokens. Configure its operator
+the ToolRegistry admin UI shipped in `toolregistry_server.admin`, so it uses
+that panel's own token and session authentication, not the gateway bearer tokens. Configure its operator
 token with `--admin-token TOKEN` or, preferably, `--admin-token-file PATH`:
 
 ```bash
@@ -416,11 +414,11 @@ The panel is disabled by default. Enabling it without an operator token is a
 startup error, and a gateway serving token does not open the panel: a request
 to `/admin/api/info` that carries only a serving token gets `401`.
 
-The gateway listens on one external port. Internally it starts the core
-`AdminServer` on a loopback ephemeral port and forwards the admin frontend to
-it, preserving the public `Host` header so the panel's same-origin checks
-keep working. The internal listener never accepts a non-loopback connection.
-The panel starts on the first request after the frontend is enabled; while the
+The gateway listens on one external port. Internally it starts the
+`toolregistry_server.admin.AdminServer` on a loopback ephemeral port and forwards
+the admin frontend to it, preserving the public `Host` header so the panel's
+same-origin checks keep working. The internal listener never accepts a non-loopback connection.
+The panel starts with the gateway when the frontend is enabled; while the
 frontend is disabled, its path answers `404` and no admin request reaches the
 panel.
 
@@ -441,17 +439,17 @@ panel's asset handler; no asset contains a secret. Disabling the admin
 frontend makes the panel root and every extension route under it answer
 `404`.
 
-Hosting the panel requires core `toolregistry` with the admin extension
-contract (`ADMIN_EXTENSION_API == 1`, core 0.21.0 or newer). On an older core
-the frontend refuses to start with a clear error; the default configuration
-does not load it.
+Hosting the panel requires the admin extension contract
+(`ADMIN_EXTENSION_API == 1`) provided by `toolregistry_server.admin`. A contract
+violation prevents the panel from starting; the default configuration does not
+enable the frontend.
 
 `--keys-db` is the gateway's scoped-key option; its enforcement rules are
 documented under [Authentication](authentication.md#scoped-api-keys). The
 panel shares that store, so a key created or revoked there applies on the next
 tool request.
 
-The three pages and their actions are described in the
+The panel pages and their actions are described in the
 [Gateway Admin Panel guide](gateway-admin.md).
 
 ### Runtime frontend API
@@ -484,14 +482,10 @@ preserved. The runtime change still applies when the write fails.
 `--no-config-write` (or `write_config=False`) disables the write and reports it
 in `warning`.
 
-On `--backend httpserver` the OpenAPI frontend has no mount prefix: it is
-served at the listener root (`/tools`, `/openapi.json`, `/docs`, `/redoc`,
-`/events`). A tool registered after the app is built is callable immediately,
-and a removed tool keeps its route and answers 503, the same as the FastAPI
-backend.
-`list_frontends()` therefore reports its `path` as `"/"` together with a
-`note` that says so, and passing `"/"` back to `update_frontend` is accepted
-as a no-op instead of an error, so saving the unchanged record succeeds.
+The OpenAPI frontend keeps its configured mount prefix, `/openapi` by default.
+A tool registered after the app is built is callable immediately, and a removed
+tool keeps its route and answers `503`. Frontend paths and enable flags are
+matched on every request by the native dispatcher.
 
 ## Environment Variables
 

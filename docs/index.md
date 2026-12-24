@@ -90,7 +90,8 @@ App().serve_openapi(registry=registry, host="0.0.0.0", port=8000)
 
 - **App orchestration layer** — canonical entry point that wires `ToolRegistry` → `RouteTable` → adapters in a single composable object; override `prepare_registry()` for custom registries
 - **OpenAPI Adapter** — RESTful HTTP endpoints with automatic schema generation
-- **MCP Adapter** — [Model Context Protocol](https://modelcontextprotocol.io/) for LLM integration
+- **MCP Adapter** — [Model Context Protocol](https://modelcontextprotocol.io/) for LLM integration over native vendored transports
+- **Gateway Adapter** — one native listener for OpenAPI, MCP streamable HTTP, legacy SSE, and an opt-in admin panel with a separate operator token
 - **Extensible CLI** — subclass `CLI` and override `configure_subparsers()` to add flags; use `ServerIdentity` for custom branding
 - **Authentication** — built-in Bearer token support via `auth.load_tokens()`
 - **Route Table** — internal routing layer (`RouteEntry` objects) bridging registry and adapters
@@ -104,8 +105,9 @@ graph TD
     CLI[CLI<br/><i>subclass · configure_subparsers</i>]
     APP[App<br/><i>serve_openapi · serve_mcp · prepare_registry</i>]
     RT[RouteTable<br/><i>internal routing layer<br/>RouteEntry · RouteEntry · ...</i>]
-    OA[OpenAPIAdapter<br/>FastAPI · REST]
-    MA[MCPAdapter<br/>MCP SDK · LLM integration]
+    OA[OpenAPIAdapter<br/>vendored httpserver · REST]
+    MA[MCPAdapter<br/>native MCP · LLM integration]
+    GW[GatewayAdapter<br/>OpenAPI · MCP · SSE · optional admin]
     GA[gRPC Adapter<br/>future]
     TR[ToolRegistry<br/>tool definitions]
 
@@ -114,6 +116,7 @@ graph TD
     APP --> RT
     RT --> OA
     RT --> MA
+    RT --> GW
     RT -.-> GA
 ```
 

@@ -8,30 +8,33 @@ Install the core package:
 pip install toolregistry-server
 ```
 
-This installs the core routing layer (`RouteTable`, `RouteEntry`) and the
-dependency-free `httpserver` OpenAPI server, which is what the standalone
-`openapi` command runs. MCP support and the ASGI gateway backend are extras.
+This installs the core routing layer (`RouteTable`, `RouteEntry`), the
+dependency-free `httpserver` OpenAPI server, and the native gateway. The
+standalone `openapi`, `mcp`, and `gateway` servers use vendored zerodep modules.
+The official MCP SDK is a separate compatibility extra for client and hub paths.
 
 ## With Protocol Support
 
 !!! tip
     **zsh users** (default on macOS): wrap the package name in quotes, e.g. `pip install 'toolregistry-server[gateway]'` — zsh treats `[]` as glob patterns.
 
-### ASGI Gateway Backend
+### Native Gateway
 
-The gateway serves OpenAPI, MCP and the admin panel from one ASGI application.
-Its ASGI backend needs FastAPI and uvicorn:
+The gateway serves OpenAPI, MCP streamable HTTP, legacy MCP SSE, and the opt-in
+admin panel from one native zerodep `httpserver` listener. It needs no extra
+and does not use FastAPI, Starlette, Uvicorn, or ASGI:
+
+```bash
+pip install toolregistry-server
+```
+
+The compatibility extra installs no additional packages:
 
 ```bash
 pip install toolregistry-server[gateway]
 ```
 
-This additionally installs:
-
-- `FastAPI` (>=0.119.0)
-- `Uvicorn` with standard extras (>=0.24.0)
-
-The standalone `openapi` command does not need this extra. Its OAuth resource
+The standalone `openapi` command also needs no extra. Its OAuth resource
 server verifies tokens with the vendored `zerodep` JWS module, so the command
 works with no third-party package beyond `toolregistry` itself:
 
@@ -50,9 +53,9 @@ For exposing tools via the [Model Context Protocol](https://modelcontextprotocol
 pip install toolregistry-server[mcp]
 ```
 
-This additionally installs:
-
-- `mcp` SDK (>=1.22.0,<3)
+This installs the official `mcp` SDK (>=1.22.0,<3) for separate client and
+hub compatibility paths. The native gateway and standalone MCP server do not
+require it.
 
 ### Full Installation
 
@@ -62,7 +65,9 @@ Install all protocol adapters:
 pip install toolregistry-server[all]
 ```
 
-`all` installs the `openapi` and `mcp` extras. The bounded spec-regex support is a separate opt-in:
+`all` includes only the `mcp` extra. The empty `openapi` and `gateway`
+compatibility extras install nothing. Bounded spec-regex support is a separate
+opt-in:
 
 ### Bounded Spec-Regex Validation (optional)
 
@@ -91,8 +96,8 @@ The `dev` extra includes:
 
 ## Requirements
 
-- **Python**: 3.10 or higher (tested on 3.10–3.13)
-- **Core dependency**: [`toolregistry`](https://toolregistry.readthedocs.io/) >= 0.20.1,<1.0.0
+- **Python**: 3.10 or higher (tested on 3.10–3.14)
+- **Core dependency**: [`toolregistry`](https://toolregistry.readthedocs.io/) >= 0.22.0,<1.0.0
 
 ## Verify Installation
 

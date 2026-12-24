@@ -8,9 +8,9 @@ The gateway can expose its local TCP listener through an outbound tunnel
 without changing how the OpenAPI, MCP or admin frontends work. The tunnel
 starts after the listener binds and stops when the gateway shuts down.
 
-Exposure is optional (default `none`) and requires the ASGI backend
-(`--backend fastapi`), a TCP listener (not `--socket`), and at least one
-authentication mechanism (`--tokens`, `--keys-db` or OAuth). The gateway
+Exposure is optional (default `none`) and requires the native `httpserver`
+backend (the only `--backend` choice), a TCP listener (not `--socket`), and at
+least one authentication mechanism (`--tokens`, `--keys-db` or OAuth). The gateway
 refuses to expose an unauthenticated listener.
 
 ## Providers
@@ -207,7 +207,7 @@ only `--protocol http2` is tried; a `429`/rate-limit failure is not retried.
 
 `status` is `disabled`, `stopped` (configured, not yet started), `starting`,
 `active`, or `failed`. The admin panel's **Tunnel** page renders the same
-record through `GET /ext/gateway/connectivity`, which is read-only: it has
+record through `GET /admin/ext/gateway/connectivity` with the default admin mount, which is read-only: it has
 no start or stop route. The gateway logs the public origin when the tunnel
 becomes ready, and marks the status `failed` (clearing the origin and
 releasing the lease) if the tunnel child exits unexpectedly.

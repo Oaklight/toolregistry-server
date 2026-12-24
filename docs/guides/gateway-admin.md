@@ -1,18 +1,21 @@
 # Gateway Admin Panel
 
-The `gateway` subcommand can host the core ToolRegistry admin panel and load
-the gateway admin extension, which adds six operator pages:
+The `gateway` subcommand can host the ToolRegistry admin panel from
+`toolregistry_server.admin` and load the gateway admin extension. The extension
+adds a **Gateway** panel with four tabs:
 
-| Page | What it manages |
-|------|-----------------|
+| Tab | What it manages |
+|-----|-----------------|
 | **Keys** | Inbound client keys for the OpenAPI and MCP frontends |
 | **Clients** | Live per-client call counters |
 | **Frontends** | The enable flag and mount path of every gateway frontend |
-| **Sources** | Tool sources added, edited, tested or removed at runtime |
-| **Tools** | One tool's schema and a guarded call tester |
-| **Logs** | The execution log filtered by principal, outcome, tool and time |
+| **Tunnel** | Read-only outbound connectivity status |
 
-The panel is an operator surface. It uses the core panel's own token and
+The extension also supplies API actions for the panel's built-in **Sources**
+and **Tools** pages. The built-in **Logs** page provides principal, outcome,
+tool, and time filtering.
+
+The panel is an operator surface. It uses the admin panel's own token and
 session authentication and is deliberately not part of the `--tokens` set
 that protects the tool frontends. Nothing on these pages is available to a
 client key.
@@ -36,17 +39,17 @@ toolregistry-server gateway \
   only a `--tokens` credential gets `401`.
 - The mount defaults to `/admin`; `--admin-path` or `gateway.frontends.admin.path`
   changes it.
-- Hosting the panel requires core `toolregistry` with the admin extension
-  contract (`ADMIN_EXTENSION_API == 1`, core 0.21.0 or newer). On an older
-  core the frontend refuses to start with a named error, and the default
-  configuration does not load it.
+- Hosting the panel requires the admin extension contract
+  (`ADMIN_EXTENSION_API == 1`) provided by `toolregistry_server.admin`. A
+  contract violation prevents startup, and the default configuration does not
+  enable the frontend.
 
 Once enabled, the panel shell is served at the mount path, `http://host:8000/admin/`
-by default, and the gateway pages live under it:
-`/admin/ext/gateway/keys`, `/admin/ext/gateway/clients`,
-`/admin/ext/gateway/frontends`, `/admin/ext/gateway/sources`,
-`/admin/ext/gateway/tools` and `/admin/ext/gateway/logs`. In the console
-navigation the extension is a tab named **Gateway**, and it opens on **Keys**.
+by default. The Gateway tab opens on **Keys**. With that default mount, its
+public API routes include `/admin/ext/gateway/keys`,
+`/admin/ext/gateway/clients`, `/admin/ext/gateway/frontends`, and
+`/admin/ext/gateway/connectivity`. The extension routes used by the built-in
+Sources and Tools actions are under the same `/admin/ext/gateway/` prefix.
 
 Disabling the admin frontend makes the panel root and every extension page
 answer `404` on the next request. No restart is needed.
@@ -76,8 +79,8 @@ The table shows one row per key:
 | Actions | `Details`, `Edit`, `Rotate` and `Revoke`, as the key's status allows |
 
 Revoked and expired keys stay in the table so their history remains visible.
-The store keeps secrets hashed; no response and no asset contains a plaintext
-secret.
+The SQLite store keeps a salted scrypt hash of each secret; no response and no
+asset contains a plaintext secret after the one-time creation or rotation response.
 
 ### Usage counters
 
@@ -162,7 +165,7 @@ cannot be changed.
 **Details** opens a read-only view of one key: label, id, scopes, tool
 overrides, creation time, expiry, last used, concurrency, status and every
 usage counter including the last success. It reads the key from the store
-through `GET /ext/gateway/keys/<key_id>`, so it shows the current row rather
+through `GET /admin/ext/gateway/keys/<key_id>`, so it shows the current row rather
 than the last list refresh.
 
 ### Revoking a key
@@ -204,10 +207,9 @@ registry as `gateway.list_frontends()` and `gateway.update_frontend()`.
 - **Comment loss**: rewriting a JSONC config drops its comments. The update
   response carries a warning and the page shows it; keep the config in YAML or
   keep a copy if the comments matter.
-- **Backend restriction**: multiple frontends require the `fastapi` backend.
-  `--backend httpserver` serves only the openapi frontend at the listener
-  root, so a gateway with the admin frontend enabled cannot use it, and an
-  openapi path override is rejected rather than ignored.
+- **Native backend**: `--backend` accepts only `httpserver`. All four
+  frontends, including this panel and configurable OpenAPI mount paths, run on
+  that native zerodep listener; no ASGI backend is required.
 
 Disabling the `admin` frontend from this page is allowed; the panel then
 answers `404` and the page itself becomes unreachable until the flag is turned
@@ -215,9 +217,11 @@ back on from the config file or the process arguments.
 
 ## Sources page
 
-The Sources page shows the runtime source manager's view: one row per declared
-source with its kind, detail, namespace, enabled/total tool count, status and
-last error.
+The panel's built-in **Sources** page shows runtime source declarations. When
+the gateway extension is mounted, each source card also offers edit, test,
+retry, refresh, authorize, remove, and tool-list actions backed by the
+extension's panel-relative `/ext/gateway/sources*` routes. With the default
+public admin mount, those routes are reached as `/admin/ext/gateway/sources*`.
 
 | Status | Meaning |
 |--------|---------|
@@ -235,7 +239,7 @@ Actions:
   config file produces, applies the deployment profile, and persists the
   addition through the source manager.
 - **Edit** — opens the same form, prefilled from the stored declaration through
-  `GET /ext/gateway/sources/<id>`, and saves with
+  `GET /ext/gateway/sources/<id>` (panel-relative), and saves with
   `PUT /ext/gateway/sources/<id>`. Saving replaces the declaration in one diff:
   the old tools are unregistered and the new set registered. Fields the form
   does not show — `tags`, `include`, `exclude`, and `persistent` for MCP or
@@ -288,27 +292,28 @@ When the config file cannot be written, the change still applies in memory and
 the page says it was not saved, with the reason. A read-only configuration is
 not reported as success.
 
-The panel's own **Sources** tab (the core panel section, outside the Gateway
-pages) still offers the preview → select tools → register flow. Preview lists
-what a source offers without registering anything; registration sends back
-exactly the ticked names and persists through the same hook. Use it when you
-want to see the tool list before adding a source; the Gateway Sources page is
-the shorter path for sources you already know.
+The built-in Sources page also retains the preview → select tools → register
+flow. Preview lists what a source offers without registering anything;
+registration sends back exactly the ticked names and persists through the same
+hook. Use it when you want to see the tool list before adding a source.
 
 ## Tools page
 
-The Tools page lists every registered tool, disabled ones included, with its
-namespace, source, enabled state and tags (`GET /ext/gateway/tools`).
-**Inspect** opens the detail view for one tool (`GET /ext/gateway/tools/<name>`):
-the full description, the input schema a client is served, the output schema,
-tags, namespace, enabled state and the reason it is disabled, the source and
-its redacted detail, and the execution hints. A tool tagged `destructive` or
-`privileged` is called out before it can be run.
+The panel's built-in **Tools** page lists every registered tool, disabled ones
+included, with its namespace, source, enabled state and tags. **Inspect** opens
+the detail view with the full description, served input and output schemas,
+tags, namespace, enabled state and disable reason, source detail, and execution
+hints. A tool tagged `destructive` or `privileged` is called out before it can
+be run.
 
-The detail view also hosts the call tester. It is not a second execution path:
-the call runs through the same steps as a client call — the shared argument
-validator against the served schema, the process permission policy, the route
-handler, and the attributed execution-log record under the operator principal.
+When the gateway extension is mounted, the detail view also hosts the call
+tester. It uses the extension's panel-relative `GET /ext/gateway/tools/<name>`
+and `POST /ext/gateway/tools/<name>/call` routes (publicly
+`/admin/ext/gateway/tools/...` with the default mount). It is not a second
+execution path: the call runs through the same steps as a client call — the
+shared argument validator against the served schema, the process permission
+policy, the route handler, and the attributed execution-log record under the
+operator principal.
 
 - The arguments box starts from a skeleton built from the input schema and is
   sent as JSON.
@@ -318,8 +323,8 @@ handler, and the attributed execution-log record under the operator principal.
   disables the form. Enable the tool first.
 - Invalid arguments answer `400` with the validator's detail; a policy refusal
   answers `403`.
-- A handler failure is returned as `ok: false` with the verbatim error and its
-  exception type, and is recorded in the log with its outcome.
+- A handler failure is returned as `ok: false` with the error and its exception
+  type, and is recorded in the log with its outcome. URL userinfo is redacted.
 - A refusal — disabled, unconfirmed or policy-denied — is recorded in the log
   with outcome `denied` under the operator principal, so it shows up in the
   Logs page filter just like a client call the policy refuses. An
@@ -327,15 +332,15 @@ handler, and the attributed execution-log record under the operator principal.
   nothing was attempted.
 - A successful call shows the encoded result and the duration in milliseconds.
 
-The tester is an operator surface: every route answers `401` without the
-panel's operator session, and no tool can be called from the page without one.
+The tester is an operator surface: its routes require the panel's operator
+session, and no tool can be called from the page without one.
 
 ## Logs page
 
-The Logs tab reads the registry execution log and filters it by principal,
-outcome, tool and time range (`GET /ext/gateway/logs`). The same filters feed
-`GET /ext/gateway/logs/stats`, so the counters always describe the rows the
-table shows.
+The panel's built-in **Logs** tab reads the registry execution log and filters
+it by principal, outcome, tool, status, warnings and time range through
+`GET /api/logs`. The same filters feed `GET /api/logs/stats`, so the counters
+describe the rows the table shows.
 
 | Filter | Value |
 |--------|-------|
@@ -357,22 +362,18 @@ Each row shows the time, tool, principal, key id, status and duration. The
 principal column is the recorded client identity: an API key shows its key
 label, an OAuth principal shows its OAuth client id, a call made from the Tools
 tester shows `operator`, and a call with no attribution shows `anonymous`. The
-stats block reports the entry count, the average duration and a breakdown by
-status, tool and principal.
+stats block reports the entry count, average duration, and breakdowns by
+status, tool, outcome and principal label.
 
-!!! note "The extension Logs tab and the core Logs page"
-    The core panel's own Logs page is served by the installed `toolregistry`
-    package at `/api/logs` and offers a tool, status and warnings filter only.
-    The gateway cannot add query parameters to a handler it does not own, so
-    the filtered view is served at `/ext/gateway/logs` and rendered in the
-    extension's own tab. The tab supplements the core page rather than
-    replacing it; both read the same in-memory log.
+The extension also retains panel-relative `GET /ext/gateway/logs` and
+`GET /ext/gateway/logs/stats` routes for compatibility, but the built-in Logs
+page uses `/api/logs` and `/api/logs/stats`.
 
 ## Tunnel page
 
 The **Tunnel** page shows the gateway's outbound connectivity exposure:
 provider, status (`disabled`, `stopped`, `starting`, `active`, `failed`),
-public origin and last error. It reads `GET /ext/gateway/connectivity` and
+public origin and last error. It reads `GET /admin/ext/gateway/connectivity` and
 is read-only — tunnels are configured at startup with `--connectivity` (or
 the `connectivity` config section) and are not started or stopped from the
 panel. See [Connectivity Exposure](connectivity.md).

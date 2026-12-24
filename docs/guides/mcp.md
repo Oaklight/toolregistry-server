@@ -1,8 +1,12 @@
 # MCP Adapter
 
-The MCP adapter exposes `ToolRegistry` tools via the [Model Context Protocol](https://modelcontextprotocol.io/) for LLM integration.
+The MCP adapter exposes `ToolRegistry` tools via the [Model Context Protocol](https://modelcontextprotocol.io/) for LLM integration. Its server and stdio, SSE, and streamable HTTP transports use native vendored zerodep modules; the official MCP SDK is not required by these serving paths.
 
 ## Overview
+
+The official `mcp>=1.22,<3` extra remains for separate client and hub-shim
+compatibility paths. Install `toolregistry-server[mcp]` only when one of those
+paths needs it; the native gateway server does not.
 
 The adapter:
 
@@ -127,7 +131,7 @@ await adapter.run_async(transport="stdio")
 from toolregistry_server.adapters.mcp import MCPAdapter, run_stdio
 
 adapter = MCPAdapter(route_table)
-server = adapter.server   # mcp.server.lowlevel.Server instance
+server = adapter.server   # native vendored MCP server instance
 asyncio.run(run_stdio(server))
 ```
 

@@ -1,6 +1,6 @@
 # OpenAPI Adapter
 
-The OpenAPI adapter exposes `ToolRegistry` tools as RESTful HTTP endpoints, using [FastAPI](https://fastapi.tiangolo.com/) or the vendored zero-dependency `httpserver` backend.
+The OpenAPI adapter exposes `ToolRegistry` tools as RESTful HTTP endpoints using the vendored zero-dependency `httpserver` backend.
 
 ## Overview
 
@@ -14,7 +14,7 @@ The adapter automatically:
 - Implements ETag-based HTTP caching
 - Supports schemas that permit extra properties (`additionalProperties` absent, `true`, or `{}`), such as `call_deferred`'s `**kwargs`
 
-## Building the document without FastAPI
+## Building the document directly
 
 `RouteTable` already owns the API contract, so the OpenAPI document can be built from it directly:
 
@@ -137,7 +137,7 @@ the diff reports as `base_url_changed` rather than as updates. Every fetch
 re-validates the spec URL before I/O, so a source whose URL now resolves to a
 refused address fails with the registry and the last good document intact.
 
-The gateway exposes the operation as `POST /ext/gateway/sources/<id>/refresh`,
+The gateway exposes the operation as `POST /admin/ext/gateway/sources/<id>/refresh` when the admin frontend uses its default mount,
 which returns the diff, and as a **Refresh spec** action on an OpenAPI source
 row. A route refresh — `RouteTable.refresh()`, `refresh_all()`, and the
 `last_refreshed_at` field on `/tools` — only rebuilds routes from the tools
@@ -183,17 +183,15 @@ curl -N http://localhost:8000/events
 
 Events are emitted when tools are registered, unregistered, enabled, or disabled. Each event contains the tool name and event type as JSON.
 
-## HTTP Backends
+## HTTP Backend
 
-The standalone `openapi` command serves on the vendored `httpserver` and needs
-no third-party package. The `gateway` command has two backends with the same
-OpenAPI wire contract:
+The standalone `openapi` command and the gateway's OpenAPI frontend serve on
+the vendored `httpserver` and need no third-party server package:
 
-| Command | Backend | Server | Third-party packages |
+| Command | Backend | Server | Third-party server packages |
 |---|---|---|---|
 | `openapi` | `httpserver` (only) | vendored `httpserver` | none |
-| `gateway` | `fastapi` (default) | uvicorn | FastAPI and uvicorn (`[gateway]`) |
-| `gateway` | `httpserver` | vendored `httpserver` | none; openapi frontend only |
+| `gateway` | `httpserver` (only) | vendored `httpserver` | none |
 
 ```bash
 toolregistry-server openapi --config tools.yaml
@@ -205,20 +203,21 @@ OpenAPIAdapter(route_table)                    # standalone, always httpserver
 App().serve_openapi(config_path="tools.yaml")  # same, through the app façade
 ```
 
-`httpserver` is the zero-dependency path from epic #101 and the standalone
-server's only backend. It serves the same routes, the same 422
-`{"detail": [...]}` envelope, the same ETag/`304` behaviour on `/tools` and
-`/openapi.json`, and streams `/events` over Server-Sent Events; a differential
-test suite drives both gateway backends over sockets and asserts identical
-status, `ETag` and body bytes. `--backend` is a gateway option only; the
-standalone `openapi` command has no `--backend` and no `--reload`, and passing
-`reload=True` to a gateway run is ignored with a warning.
+`httpserver` serves the tool routes, the 422 `{"detail": [...]}` envelope,
+ETag/`304` behaviour on `/tools` and `/openapi.json`, and `/events` over
+Server-Sent Events. The gateway composes this app with MCP streamable HTTP,
+legacy SSE, and the optional admin frontend. `--backend` accepts only
+`httpserver`; the standalone `openapi` command has no `--backend` and no
+`--reload`, and passing `reload=True` to a gateway run is ignored with a warning.
 
-Both backends encode tool results with the same helper, which uses core's `ToolResultJSONEncoder`: a `bytes` result is base64 on either backend, and non-finite floats and `Decimal` values (`NaN`, `Infinity`) become `null` instead of a bare `NaN` or the string `"NaN"`.
+The standalone server and gateway encode tool results with the same helper,
+which uses core's `ToolResultJSONEncoder`: a `bytes` result is base64, and
+non-finite floats and `Decimal` values (`NaN`, `Infinity`) become `null`
+instead of a bare `NaN` or the string `"NaN"`.
 
 ### Request body limit
 
-Both backends share `--max-body-size` (default `1048576`, one MiB):
+The standalone server and gateway share `--max-body-size` (default `1048576`, one MiB):
 
 ```bash
 toolregistry-server openapi --config tools.yaml --max-body-size 4194304
@@ -228,7 +227,7 @@ toolregistry-server openapi --config tools.yaml --max-body-size 4194304
 OpenAPIAdapter(route_table, max_body_size=4 * 1024 * 1024)
 ```
 
-The value must be a positive integer: the CLI rejects zero or a negative value at parse time, and `OpenAPIAdapter` raises `ValueError`. A body over the limit returns HTTP `413` with a JSON `{"detail": "Request body too large"}` envelope on both backends.
+The value must be a positive integer: the CLI rejects zero or a negative value at parse time, and `OpenAPIAdapter` raises `ValueError`. A body over the limit returns HTTP `413` with a JSON `{"detail": "Request body too large"}` envelope on both serving paths.
 
 ## Spec-supplied regexes
 

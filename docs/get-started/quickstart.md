@@ -2,7 +2,7 @@
 
 This guide walks you through the basic usage of `toolregistry-server` to expose your tools as services using the current API.
 
-Requires Python 3.10–3.13 and `toolregistry>=0.20.1`; both are installed with the package (see [Installation](installation.md)).
+Requires Python 3.10–3.14 and `toolregistry>=0.22.0,<1.0.0`; both are installed with the package (see [Installation](installation.md)).
 
 ## Programmatic Usage: OpenAPI Server
 

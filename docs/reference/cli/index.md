@@ -39,8 +39,8 @@ toolregistry-server openapi [options]
 ```
 
 The standalone server always runs on the vendored `httpserver`: it needs no
-extra, and it has no `--backend` and no `--reload` (both were uvicorn-only).
-The gateway command keeps its `--backend` choice.
+extra, and it has no `--backend` and no `--reload`. The gateway command also
+uses `httpserver`, but retains `--backend` with `httpserver` as its only choice.
 
 | Option | Default | Description |
 |--------|---------|-------------|
@@ -157,8 +157,8 @@ toolregistry-server mcp \
 toolregistry-server gateway [options]
 ```
 
-One ASGI application mounts the OpenAPI adapter at `/openapi`, MCP
-streamable-HTTP at `/mcp`, MCP SSE at `/sse` and the admin panel at `/admin`.
+One native zerodep `httpserver` application mounts the OpenAPI adapter at `/openapi`, MCP
+streamable-HTTP at `/mcp`, MCP SSE at `/sse` and the optional admin panel at `/admin`.
 Each frontend has a configurable path and an enable flag that is checked on
 every request. The admin panel is disabled by default.
 
@@ -186,8 +186,8 @@ every request. The admin panel is disabled by default.
 | `--oauth-introspection-optional` | `false` | Fall back to local verification when the introspection endpoint fails; by default a failure rejects the token |
 | `--oauth-allow-private-hosts` | `false` | Let OAuth discovery, JWKS and introspection reach a loopback, link-local or private address; refused by default |
 | `--server-url URL` | derived from `--host`/`--port` | Public MCP URL used in protected-resource metadata |
-| `--backend {fastapi,httpserver}` | `fastapi` | Multiple frontends require `fastapi`; `httpserver` can serve only the openapi frontend |
-| `--openapi-path PATH` | `/openapi` | OpenAPI mount path (rejected with `--backend httpserver`, which serves at the listener root) |
+| `--backend {httpserver}` | `httpserver` | Native zerodep HTTP backend; the default and only choice |
+| `--openapi-path PATH` | `/openapi` | OpenAPI mount path |
 | `--mcp-path PATH` | `/mcp` | MCP streamable-HTTP mount path |
 | `--sse-path PATH` | `/sse` | MCP SSE mount path |
 | `--admin-path PATH` | `/admin` | Admin panel mount path |
@@ -203,7 +203,7 @@ every request. The admin panel is disabled by default.
 | `--concurrency-timeout SECONDS` | `30` | How long a call waits for a slot before it returns `-32000` |
 | `--execution-log` / `--no-execution-log` | on with `--keys-db` | Record every tool call in the registry execution log. See [Authentication](../guides/authentication.md#execution-log) |
 | `--admin-allow-private-hosts` | `false` | Let the panel fetch a source URL that resolves to a private address |
-| `--connectivity {none,cloudflare_quick,cloudflare_auth}` | `none` | Expose the listener through an outbound tunnel. Requires the ASGI backend, a TCP listener and authentication. See the [Connectivity Exposure guide](../../guides/connectivity.md) |
+| `--connectivity {none,cloudflare_quick,cloudflare_auth}` | `none` | Expose the listener through an outbound tunnel. Requires the native backend, a TCP listener and authentication. See the [Connectivity Exposure guide](../../guides/connectivity.md) |
 | `--connectivity-fallback` / `--no-connectivity-fallback` | off | Let a conflicting fixed tunnel fall back to `cloudflare_quick` |
 | `--cf-token TOKEN` | - | Cloudflare tunnel token for `cloudflare_auth`; prefer `--cf-token-file` |
 | `--cf-token-file PATH` | - | Read the Cloudflare tunnel token from a file |
@@ -245,7 +245,7 @@ file; see the [Configuration Guide](../../guides/configuration.md#gateway-fronte
 The admin panel uses its own operator token, not the `--tokens` set; extension
 pages live under the panel mount (for example `/admin/ext/gateway/keys`). See
 the [Gateway Admin Panel guide](../../guides/gateway-admin.md) for the Keys,
-Frontends and Sources pages.
+Clients, Frontends and Tunnel tabs, plus the built-in Sources and Tools actions.
 
 ### `local-hub` - Run one shared gateway for local MCP clients
 
