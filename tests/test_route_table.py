@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 import pytest
 from toolregistry import ToolRegistry
 from toolregistry.events import ChangeEvent, ChangeEventType
-from toolregistry.tool import Tool
+from toolregistry.tools.tool import Tool
 
 from toolregistry_server import RouteEntry, RouteTable
 from toolregistry_server.route_table import normalize_parameters_schema
@@ -721,7 +721,7 @@ class TestRouteOverrides:
 
     def test_hint_override_can_suppress_every_claim(self) -> None:
         from toolregistry import ToolRegistry
-        from toolregistry.tool import ToolMetadata
+        from toolregistry.tools.tool import ToolMetadata
 
         registry = ToolRegistry()
         registry.register(
@@ -1012,7 +1012,7 @@ class TestOverrideSchemaEdgeCases:
 
     def test_proxy_tool_override_is_not_constrained(self) -> None:
         from toolregistry import ToolRegistry
-        from toolregistry.tool import Tool
+        from toolregistry.tools.tool import Tool
 
         def proxy(**kwargs):
             return kwargs
@@ -1041,7 +1041,7 @@ class TestOverrideSchemaEdgeCases:
 
 def _core_has_declared_hints() -> bool:
     """Whether the installed core separates declared from resolved hints."""
-    from toolregistry.tool import ToolMetadata
+    from toolregistry.tools.tool import ToolMetadata
 
     return hasattr(ToolMetadata, "declared_execution_hints")
 
@@ -1085,7 +1085,7 @@ class TestDeclaredHintPublication:
 
     def test_table_default_and_opt_in(self) -> None:
         from toolregistry import ToolRegistry
-        from toolregistry.tool import ToolMetadata, ToolTag
+        from toolregistry.tools.tool import ToolMetadata, ToolTag
 
         registry = ToolRegistry()
 
@@ -1116,7 +1116,7 @@ class TestLiveDerivedHintFlag:
     @staticmethod
     def _table() -> RouteTable:
         from toolregistry import ToolRegistry
-        from toolregistry.tool import ToolMetadata, ToolTag
+        from toolregistry.tools.tool import ToolMetadata, ToolTag
 
         registry = ToolRegistry()
 

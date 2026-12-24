@@ -40,10 +40,12 @@ from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlencode
 
-from .._vendor import jwt as _jwt
 from .._vendor.structlog import get_logger
+from .._vendor_loader import import_vendored_module
 from ..keystore import Principal, PrincipalResolver, ScopeSpec
 from . import _outbound
+
+_jwt = import_vendored_module("jwt")
 
 logger = get_logger()
 

@@ -740,7 +740,7 @@ class CLI:
             "socket_path": socket_path,
             "tokens_path": getattr(parsed, "tokens", None),
             "server_url": getattr(parsed, "server_url", None),
-            "backend": getattr(parsed, "backend", "fastapi"),
+            "backend": getattr(parsed, "backend", "httpserver"),
             "max_body_size": getattr(parsed, "max_body_size", DEFAULT_MAX_BODY_SIZE),
             "stream_max_body_size": getattr(parsed, "stream_max_body_size", 0),
             "regex_timeout": getattr(parsed, "regex_timeout", DEFAULT_REGEX_TIMEOUT),

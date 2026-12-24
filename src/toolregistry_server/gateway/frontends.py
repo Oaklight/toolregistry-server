@@ -7,7 +7,7 @@ frontend has a configurable path and an enable flag.  The flag is read on
 every request, so disabling a frontend at runtime takes effect without a
 restart and without rebuilding the MCP session manager.
 
-A disabled frontend never reaches its ASGI application, so a request to a
+A disabled frontend never reaches its native application, so a request to a
 disabled path cannot touch the registry or run a tool.
 """
 
@@ -132,14 +132,14 @@ class FrontendRegistry:
     """Thread-safe collection of gateway frontends.
 
     The registry owns the mutable path and enable flag of each frontend.
-    The ASGI dispatcher reads it on every request, so an update applies to
+    The native dispatcher reads it on every request, so an update applies to
     the next request without a restart.
 
     Args:
         frontends: Frontend records to serve.  Defaults to
             :func:`default_frontends`.
         locked_names: Names whose path may not change.  The gateway uses this
-            for a frontend served by a non-ASGI backend.
+            for a frontend whose path is locked by its host application.
 
     Raises:
         ValueError: If a frontend name or path is unknown, duplicated, or
@@ -260,7 +260,7 @@ class FrontendRegistry:
 
             if new_path != current.path and name in self._locked_names:
                 raise ValueError(
-                    f"frontend {name!r} is served by a non-ASGI backend and "
+                    f"frontend {name!r} has a locked path and "
                     "its path cannot change at runtime"
                 )
             for other in self._frontends.values():

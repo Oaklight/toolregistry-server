@@ -6,6 +6,7 @@ import pytest
 from toolregistry import ToolRegistry
 
 from toolregistry_server import RouteTable
+from toolregistry_server.adapters.mcp.native_server import create_native_mcp_server
 from toolregistry_server.gateway import GatewayAdapter
 from toolregistry_server.gateway.persistence import (
     load_frontend_settings,
@@ -242,7 +243,11 @@ class TestUpdateFrontendPersistence:
     """The gateway API reports persistence in its result."""
 
     def _gateway(self, monkeypatch, config_path):
-        monkeypatch.setattr(GatewayAdapter, "_build_mcp_server", lambda self: object())
+        monkeypatch.setattr(
+            GatewayAdapter,
+            "_build_mcp_server",
+            lambda self: create_native_mcp_server(self._route_table),
+        )
         return GatewayAdapter.create(
             _make_route_table(), config_path=str(config_path), tokens=[]
         )
@@ -265,7 +270,11 @@ class TestUpdateFrontendPersistence:
         }
 
     def test_update_without_config_write_reports_warning(self, monkeypatch):
-        monkeypatch.setattr(GatewayAdapter, "_build_mcp_server", lambda self: object())
+        monkeypatch.setattr(
+            GatewayAdapter,
+            "_build_mcp_server",
+            lambda self: create_native_mcp_server(self._route_table),
+        )
         gateway = GatewayAdapter.create(
             _make_route_table(), write_config=False, tokens=[]
         )
@@ -277,13 +286,7 @@ class TestUpdateFrontendPersistence:
         assert "--no-config-write" in result["warning"]
 
     def test_unchanged_httpserver_save_leaves_the_file_alone(self, tmp_path):
-        """A no-op save must not rewrite the file or report COMMENTS_WARNING.
-
-        ``list_frontends`` reports ``path: "/"`` on the httpserver backend,
-        and the admin submits the record it displayed.  Treating that as a
-        path change would drop the file's comments to store the values it
-        already holds (#209).
-        """
+        """A no-op save must not rewrite the file or report COMMENTS_WARNING."""
         destination = tmp_path / "tools.jsonc"
         original = '{\n  // keep this comment\n  "tools": []\n}\n'
         _write(destination, original)
@@ -297,15 +300,15 @@ class TestUpdateFrontendPersistence:
             tokens=[],
         )
 
-        result = gateway.update_frontend("openapi", path="/", enabled=True)
+        result = gateway.update_frontend("openapi", path="/openapi", enabled=True)
 
-        assert result["path"] == "/"
+        assert result["path"] == "/openapi"
         assert result["persisted"] is False
         assert result["warning"] is None
         assert destination.read_text(encoding="utf-8") == original
         assert not (tmp_path / "tools.jsonc.bak").exists()
 
-    def test_unchanged_asgi_save_leaves_the_file_alone(self, tmp_path, monkeypatch):
+    def test_unchanged_native_save_leaves_the_file_alone(self, tmp_path, monkeypatch):
         destination = tmp_path / "tools.jsonc"
         original = '{\n  // keep this comment\n  "tools": []\n}\n'
         _write(destination, original)

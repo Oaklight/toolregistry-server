@@ -108,7 +108,7 @@ class TestIdentityHeader:
     def test_every_reserved_name_is_refused_case_insensitively(self, name):
         assert identity_header({name: "value"}) == name.lower()
 
-    def test_asgi_byte_pairs_are_understood(self):
+    def test_raw_byte_pairs_are_understood(self):
         pairs = [(b"host", b"example.test"), (b"X-Client-CWD", b"/tmp")]
         assert identity_header(pairs) == "x-client-cwd"
 

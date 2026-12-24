@@ -1138,17 +1138,18 @@ class TestGatewayConnectivity:
         with pytest.raises(ValueError, match="requires authentication"):
             self._gateway(tmp_path, config, tokens=[])
 
-    def test_requires_asgi_backend(self, tmp_path):
+    def test_requires_native_backend(self, tmp_path):
         config = ConnectivityConfig("cloudflare_quick", {"binary": _binary(tmp_path)})
-        with pytest.raises(ValueError, match="ASGI backend"):
-            self._gateway(
-                tmp_path,
-                config,
-                backend="httpserver",
-                mcp_enabled=False,
-                sse_enabled=False,
-                admin_enabled=False,
-            )
+        gateway = self._gateway(
+            tmp_path,
+            config,
+            backend="httpserver",
+            mcp_enabled=False,
+            sse_enabled=False,
+            admin_enabled=False,
+        )
+        assert gateway._backend == "httpserver"
+        gateway.close()
 
     def test_quick_tunnel_rejects_oauth(self, tmp_path):
         from toolregistry_server.oauth.verifier import OAuthSettings
@@ -1235,7 +1236,7 @@ class TestGatewayConnectivity:
             }
             assert gateway._server_url == "https://live.trycloudflare.com/mcp"
         finally:
-            server.should_exit = True
+            server.shutdown()
             thread.join(timeout=30)
         assert process.terminated is True
         assert gateway.exposure is None
@@ -1404,7 +1405,7 @@ class TestConnectivityCLI:
                 "oauth_allow_private_hosts": None,
                 "oauth_concurrency_claim": None,
                 "oauth_client_concurrency": [],
-                "backend": "fastapi",
+                "backend": "httpserver",
                 "max_body_size": 1_048_576,
                 "stream_max_body_size": 0,
                 "regex_timeout": 0.05,
@@ -1621,28 +1622,25 @@ class TestConnectivityStatus:
         assert list(coord_dir.glob("*.json")) == []
 
 
-class TestSigtermAbsorber:
-    """The gateway absorbs uvicorn's SIGTERM re-raise to finish cleanup."""
+class TestNativeSignalRestoration:
+    """Native serving restores process signal handlers after shutdown."""
 
-    def test_install_is_skipped_when_disabled(self):
-        from toolregistry_server.gateway.app import _SigtermAbsorber
-
-        assert _SigtermAbsorber.install(False) is None
-
-    def test_absorbs_signal_and_restores_previous_handler(self):
+    def test_shutdown_restores_previous_sigterm_handler(self):
+        import asyncio
         import signal
 
-        from toolregistry_server.gateway.app import _SigtermAbsorber
+        from toolregistry_server._vendor.httpserver import App
 
-        before = signal.getsignal(signal.SIGTERM)
-        absorber = _SigtermAbsorber.install(True)
-        assert absorber is not None
-        try:
-            server = type("Server", (), {"should_exit": False})()
-            absorber.attach(server)
-            absorber(signal.SIGTERM, None)
-            assert absorber.requested is True
-            assert server.should_exit is True
-        finally:
-            absorber.restore()
-        assert signal.getsignal(signal.SIGTERM) == before
+        async def run():
+            before = signal.getsignal(signal.SIGTERM)
+            app = App()
+            task = asyncio.create_task(app.serve("127.0.0.1", 0))
+            for _ in range(100):
+                if app.port is not None:
+                    break
+                await asyncio.sleep(0.01)
+            app.shutdown()
+            await task
+            assert signal.getsignal(signal.SIGTERM) == before
+
+        asyncio.run(run())

@@ -25,7 +25,6 @@ from toolregistry import ToolRegistry
 
 from toolregistry_server import App
 from toolregistry_server.gateway import local_hub
-from toolregistry_server.gateway.app import _SseSessionCounter
 from toolregistry_server.gateway.endpoint import (
     HubEndpoint,
     endpoint_path,
@@ -326,26 +325,14 @@ class TestPlatformAndAddress:
 
 
 @pytest.mark.asyncio
-async def test_sse_counter_brackets_the_request():
-    class _FakeGateway:
-        _sse_connections = 0
-
-    observed = []
-
-    async def app(scope, receive, send):
-        observed.append(gateway._sse_connections)
-
-    gateway = _FakeGateway()
-    counter = _SseSessionCounter(app, gateway)
-    await counter({"type": "http"}, None, None)
-
-    assert observed == [1]
-    assert gateway._sse_connections == 0
-
-
-@pytest.mark.asyncio
 async def test_idle_watchdog_skips_while_a_session_is_open():
-    server = SimpleNamespace(should_exit=False)
+    class Server:
+        _serving = True
+
+        def shutdown(self) -> None:
+            self._serving = False
+
+    server = Server()
     clock = ActivityClock()
     clock._last -= 100
 
@@ -354,7 +341,7 @@ async def test_idle_watchdog_skips_while_a_session_is_open():
         local_hub._idle_watchdog(server, gateway, clock, 0.1, interval=0.01)
     )
     await asyncio.sleep(0.05)
-    assert server.should_exit is False
+    assert server._serving is True
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await task
@@ -362,13 +349,19 @@ async def test_idle_watchdog_skips_while_a_session_is_open():
 
 @pytest.mark.asyncio
 async def test_idle_watchdog_exits_when_idle():
-    server = SimpleNamespace(should_exit=False)
+    class Server:
+        _serving = True
+
+        def shutdown(self) -> None:
+            self._serving = False
+
+    server = Server()
     clock = ActivityClock()
     clock._last -= 100
 
     gateway = SimpleNamespace(open_session_count=lambda: 0)
     await local_hub._idle_watchdog(server, gateway, clock, 0.1, interval=0.01)
-    assert server.should_exit is True
+    assert server._serving is False
 
 
 _HUB_SCRIPT = """
@@ -617,7 +610,7 @@ async def test_open_session_count_sees_a_streamable_http_session():
 
             assert gateway.open_session_count() >= 1
     finally:
-        server.should_exit = True
+        server.shutdown()
         await asyncio.to_thread(thread.join, 30)
 
     assert gateway.open_session_count() == 0

@@ -2,9 +2,7 @@
 
 This module exposes ToolRegistry tools as RESTful HTTP endpoints on the
 vendored zero-dependency ``httpserver``; no third-party packages are
-required.  The FastAPI assembly moved to
-:mod:`toolregistry_server.gateway.openapi_asgi` and is only loaded by the
-gateway, which needs the ``gateway`` extra.
+required.  The gateway composes this native app with its other frontends.
 
 Main Components:
     - OpenAPIAdapter: Adapter class for serving tools via OpenAPI
@@ -112,10 +110,8 @@ def _non_negative_float(text: str) -> float:
 class OpenAPIAdapter(Adapter):
     """Serve tools as RESTful HTTP endpoints.
 
-    The adapter runs on the vendored zero-dependency ``httpserver``.  The
-    FastAPI/uvicorn assembly is part of the gateway
-    (:mod:`toolregistry_server.gateway.openapi_asgi`) and is not reachable
-    from this standalone command.
+    The adapter runs on the vendored zero-dependency ``httpserver``.
+    The gateway composes the same native app with its other frontends.
 
     Args:
         route_table: The RouteTable to expose.
@@ -215,9 +211,8 @@ class OpenAPIAdapter(Adapter):
         """
         if kwargs.get("reload"):
             logger.warning(
-                "--reload is a uvicorn feature; the standalone OpenAPI "
-                "server runs on httpserver and ignores it. Use the gateway "
-                "with --backend fastapi for auto-reload."
+                "--reload is not supported by the standalone OpenAPI "
+                "server; the native httpserver ignores it."
             )
         logger.info(f"Starting OpenAPI server on {host}:{port}")
         logger.info(f"Registered {len(self._route_table.list_routes())} tool(s)")
@@ -227,9 +222,8 @@ class OpenAPIAdapter(Adapter):
     def add_cli_arguments(parser) -> None:
         """Add OpenAPI-specific CLI arguments.
 
-        The standalone command always serves the vendored httpserver.  The
-        FastAPI/uvicorn assembly is available through the ``gateway``
-        command, which keeps its own ``--backend`` flag.
+        The standalone command always serves the vendored httpserver.
+        The gateway command selects its native backend separately.
         """
         Adapter.add_cli_arguments(parser)
         parser.add_argument(

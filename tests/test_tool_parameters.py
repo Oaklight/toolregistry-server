@@ -16,7 +16,7 @@ import pytest
 from pydantic import Field
 from toolregistry import ToolRegistry
 from toolregistry.config import ToolConfig
-from toolregistry.tool import Tool
+from toolregistry.tools.tool import Tool
 
 from toolregistry_server import RouteTable
 from toolregistry_server._vendor.structlog import (

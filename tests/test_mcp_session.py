@@ -11,15 +11,15 @@ from unittest.mock import MagicMock
 
 import pytest
 from toolregistry import ToolRegistry
-from toolregistry.tool import Tool
+from toolregistry.tools.tool import Tool
 
+from tests.native_test_client import create_native_test_client as create_test_client
 from toolregistry_server import RouteTable
+from toolregistry_server.adapters.mcp import route_table_to_mcp_server
 from toolregistry_server.adapters.mcp._compat import (
     MCP_VERSION,
-    create_test_client,
     get_field,
 )
-from toolregistry_server.adapters.mcp.adapter import route_table_to_mcp_server
 from toolregistry_server.session import SessionContext
 
 # ---------------------------------------------------------------------------

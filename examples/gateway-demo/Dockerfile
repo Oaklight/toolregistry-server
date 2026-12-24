@@ -9,7 +9,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /src
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN pip install --no-cache-dir ".[all]"
+RUN pip install --no-cache-dir .
 
 WORKDIR /app
 COPY examples/gateway-demo/ ./

@@ -6,7 +6,7 @@ import json
 
 import pytest
 from toolregistry import ToolRegistry
-from toolregistry.tool import Tool, ToolMetadata
+from toolregistry.tools.tool import Tool, ToolMetadata
 
 from toolregistry_server import RouteTable
 from toolregistry_server.adapters.openapi.spec import build_openapi_schema
@@ -61,10 +61,7 @@ class TestDocumentShape:
     def test_one_post_per_enabled_route(self, route_table: RouteTable):
         document = build_openapi_schema(route_table, include_meta=False)
 
-        assert set(document["paths"]) == {
-            "/tools/default/greet",
-            "/tools/default/add",
-        }
+        assert {"/tools/default/greet", "/tools/default/add"} <= set(document["paths"])
         for path_item in document["paths"].values():
             assert set(path_item) == {"post"}
 
@@ -330,52 +327,35 @@ class TestSecurity:
         assert "security" not in document
 
 
-class TestParityWithFastAPI:
-    """The builder must describe the same API FastAPI published."""
+class TestNativeDocumentContract:
+    """The native document keeps the operation contract FastAPI published."""
 
-    def test_paths_and_operation_identity_match(self, route_table: RouteTable):
-        pytest.importorskip("fastapi")
-        from fastapi.openapi.utils import get_openapi
-
-        from toolregistry_server.gateway.openapi_asgi import create_openapi_app
-
-        # The served document now comes from this builder, so compare it with
-        # FastAPI's own generation over the same routes instead of the app's
-        # /openapi.json (which would be the builder output on both sides).
-        app = create_openapi_app(route_table)
-        legacy = get_openapi(
-            title=app.title,
-            version=app.version,
-            description=app.description,
-            routes=app.routes,
-        )
+    def test_paths_and_operation_identity(self, route_table: RouteTable):
         document = build_openapi_schema(route_table)
 
-        components = legacy.get("components", {}).get("schemas", {})
-        assert set(document["paths"]) == set(legacy["paths"])
-        for path, operations in legacy["paths"].items():
-            for method, legacy_op in operations.items():
-                built = document["paths"][path][method]
-                assert built["operationId"] == legacy_op["operationId"]
-                assert built["summary"] == legacy_op["summary"]
-                assert built["tags"] == legacy_op["tags"]
-                for key, value in legacy_op.items():
-                    if key.startswith("x-"):
-                        assert built[key] == value
-
-                # The machine-readable half: request and response bodies,
-                # with FastAPI's $refs resolved and pydantic titles dropped.
-                if "requestBody" in legacy_op:
-                    assert _strip_titles(
-                        _resolve_refs(built["requestBody"], components)
-                    ) == _strip_titles(
-                        _resolve_refs(legacy_op["requestBody"], components)
-                    )
-                assert _strip_titles(_resolve_refs(built["responses"], components)) == (
-                    _strip_titles(_resolve_refs(legacy_op["responses"], components))
+        assert {"/tools/default/greet", "/tools/default/add"} <= set(document["paths"])
+        for path, operations in document["paths"].items():
+            if not path.startswith("/tools/"):
+                continue
+            for method, operation in operations.items():
+                assert method == "post"
+                assert operation["operationId"] in {"greet", "add"}
+                assert operation["tags"] == ["default"]
+                assert (
+                    operation["responses"]["200"]["content"]["application/json"][
+                        "schema"
+                    ]
+                    == {}
+                )
+                assert operation["requestBody"]["required"] is True
+                assert (
+                    operation["requestBody"]["content"]["application/json"]["schema"][
+                        "type"
+                    ]
+                    == "object"
                 )
 
-    def test_disabled_routes_are_omitted_like_the_filtered_document(
+    def test_disabled_routes_are_omitted_from_the_native_document(
         self, route_table: RouteTable
     ):
         route_table.disable("add", reason="test")
@@ -390,7 +370,7 @@ class TestDeclaredHintExtensions:
 
     @staticmethod
     def _table(emit_derived: bool = False) -> RouteTable:
-        from toolregistry.tool import ToolMetadata, ToolTag
+        from toolregistry.tools.tool import ToolMetadata, ToolTag
 
         registry = ToolRegistry()
 

@@ -5,17 +5,15 @@ This module provides authentication utilities for securing
 ToolRegistry server endpoints.
 
 Main Components:
-    - BearerTokenAuth: Bearer token authentication for FastAPI
-    - verify_token: Token verification utility
-    - create_bearer_dependency: Create a FastAPI dependency for Bearer auth
+    - BearerTokenAuth: constant-time bearer token verification
+    - verify_token: functional token verification utility
 
 Example:
     ```python
-    from toolregistry_server.auth import BearerTokenAuth, create_bearer_dependency
+    from toolregistry_server.auth import BearerTokenAuth
 
     auth = BearerTokenAuth(tokens=["secret-token"])
-    # Use with FastAPI dependency injection
-    dependency = create_bearer_dependency(auth)
+    assert auth.verify("secret-token")
     ```
 """
 
@@ -24,8 +22,7 @@ import secrets
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
-    from typing import Any
+    from collections.abc import Iterable, Sequence
 
 
 def _token_digest(token: str) -> bytes:
@@ -54,8 +51,8 @@ def _tokens_match(candidate: str, valid_tokens: "Iterable[str]") -> bool:
 class BearerTokenAuth:
     """Bearer token authentication handler.
 
-    This class provides Bearer token authentication for FastAPI endpoints.
-    It supports multiple valid tokens and can be used as a FastAPI dependency.
+    This class provides constant-time bearer token verification.
+    It supports multiple valid tokens and constant-time comparison of all of them.
 
     Attributes:
         tokens: Set of valid tokens.
@@ -141,134 +138,6 @@ def verify_token(token: str, valid_tokens: "Sequence[str]") -> bool:
     return _tokens_match(token, valid_tokens)
 
 
-def create_bearer_dependency(auth: BearerTokenAuth) -> "Callable[..., Any]":
-    """Create a FastAPI dependency for Bearer token authentication.
-
-    This function creates a dependency that can be used with FastAPI's
-    dependency injection system to protect endpoints with Bearer token
-    authentication.
-
-    Args:
-        auth: The BearerTokenAuth instance to use for verification.
-
-    Returns:
-        A FastAPI dependency function.
-
-    Raises:
-        ImportError: If FastAPI is not installed.
-
-    Example:
-        ```python
-        from fastapi import FastAPI, Depends
-        from toolregistry_server.auth import BearerTokenAuth, create_bearer_dependency
-
-        auth = BearerTokenAuth(tokens=["secret-token"])
-        dependency = create_bearer_dependency(auth)
-
-        app = FastAPI(dependencies=[Depends(dependency)])
-        ```
-    """
-    try:
-        from typing import Annotated
-
-        from fastapi import Depends, HTTPException, status
-        from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-    except ImportError as e:
-        raise ImportError(
-            "FastAPI is required for authentication dependencies. "
-            "Install with: pip install toolregistry-server[gateway]"
-        ) from e
-
-    security = HTTPBearer()
-
-    async def verify_bearer_token(
-        credentials: Annotated[HTTPAuthorizationCredentials, Depends(security)],
-    ) -> str:
-        """Verify Bearer token from Authorization header.
-
-        Args:
-            credentials: HTTP Bearer credentials from the Authorization header
-
-        Returns:
-            The verified token string
-
-        Raises:
-            HTTPException: If token is invalid or missing when required
-        """
-        # If no tokens configured, disable verification
-        if not auth.enabled:
-            return ""
-
-        # Extract token from credentials
-        token = credentials.credentials
-
-        if not auth.verify(token):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid authentication token",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-
-        return token
-
-    return verify_bearer_token
-
-
-def create_scoped_bearer_dependency(
-    resolver: "Any",
-) -> "Callable[..., Any]":
-    """Create a FastAPI dependency that resolves an API key principal.
-
-    Unlike :func:`create_bearer_dependency`, this dependency returns the
-    :class:`~toolregistry_server.keystore.Principal` rather than the raw
-    token, and stores it on ``request.state.principal`` so the route handler
-    and the document builder enforce the same decision.  Verification runs in
-    a worker thread because scrypt is CPU-bound.
-
-    A missing or unknown credential is a ``401``.  The resolver is consulted
-    on every request, so a revoked or expired key fails immediately.
-
-    Args:
-        resolver: A :class:`~toolregistry_server.keystore.PrincipalResolver`.
-
-    Returns:
-        A FastAPI dependency function.
-
-    Raises:
-        ImportError: If FastAPI is not installed.
-    """
-    try:
-        import asyncio
-        from typing import Annotated
-
-        from fastapi import Depends, HTTPException, Request, status
-        from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-    except ImportError as e:
-        raise ImportError(
-            "FastAPI is required for authentication dependencies. "
-            "Install with: pip install toolregistry-server[gateway]"
-        ) from e
-
-    security = HTTPBearer()
-
-    async def verify_scoped_token(
-        request: Request,
-        credentials: Annotated[HTTPAuthorizationCredentials, Depends(security)],
-    ) -> "Any":
-        """Resolve the caller's principal and attach it to the request."""
-        principal = await asyncio.to_thread(resolver.resolve, credentials.credentials)
-        if principal is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid authentication token",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        request.state.principal = principal
-        return principal
-
-    return verify_scoped_token
-
-
 def load_tokens(
     tokens_path: str | None = None,
     *,
@@ -321,8 +190,6 @@ def load_tokens(
 
 __all__ = [
     "BearerTokenAuth",
-    "create_bearer_dependency",
-    "create_scoped_bearer_dependency",
     "load_tokens",
     "verify_token",
 ]

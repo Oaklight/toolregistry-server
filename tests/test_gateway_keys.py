@@ -16,16 +16,12 @@ import time
 import urllib.error
 import urllib.request
 
-import httpx
 import pytest
 from toolregistry import ToolRegistry
 
+from tests.native_test_client import create_native_test_client
 from toolregistry_server import RouteTable
-from toolregistry_server.adapters.mcp._compat import (
-    McpErrorClass,
-    create_test_client,
-    get_field,
-)
+from toolregistry_server.adapters.mcp._compat import McpErrorClass, get_field
 from toolregistry_server.gateway import GatewayAdapter
 from toolregistry_server.keystore import ApiKeyStore
 
@@ -61,11 +57,10 @@ def _gateway(table: RouteTable, keys_db: str, **kwargs) -> GatewayAdapter:
     return GatewayAdapter.create(table, keys_db=keys_db, **kwargs)
 
 
-def _client(gateway: GatewayAdapter) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=gateway.app),
-        base_url="http://test",
-    )
+def _client(gateway: GatewayAdapter):
+    from tests.native_gateway_client import native_gateway_client
+
+    return native_gateway_client(gateway)
 
 
 def _bearer(secret: str) -> dict[str, str]:
@@ -99,9 +94,10 @@ def _serve(gateway: GatewayAdapter) -> str:
     )
     thread.daemon = True
     thread.start()
-    for _ in range(100):
-        if getattr(gateway._openapi_app, "port", None):  # noqa: SLF001 - test shim
-            return f"http://127.0.0.1:{gateway._openapi_app.port}"
+    for _ in range(200):
+        port = getattr(gateway.app, "port", None)
+        if port:
+            return f"http://127.0.0.1:{port}"
         time.sleep(0.05)
     raise RuntimeError("gateway did not start")
 
@@ -184,7 +180,13 @@ async def test_revoked_key_fails_on_the_next_request(table, key_store):
 async def test_metadata_is_advertised_when_only_keys_are_configured(table, key_store):
     """The RFC 9728 route follows the resolver, not only the static tokens."""
     _, keys_db = key_store
-    gateway = _gateway(table, keys_db, host="127.0.0.1", port=9000)
+    gateway = _gateway(
+        table,
+        keys_db,
+        host="127.0.0.1",
+        port=9000,
+        server_url="http://127.0.0.1:9000/mcp",
+    )
 
     async with _client(gateway) as client:
         response = await client.get("/.well-known/oauth-protected-resource/mcp")
@@ -205,12 +207,12 @@ async def test_mcp_list_tools_is_scoped_on_the_gateway_server(
     store, keys_db = key_store
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
     gateway = _gateway(table, keys_db)
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    gateway._ensure_native_transports()
 
-    async with create_test_client(gateway._mcp_server) as client:  # noqa: SLF001
+    async with create_native_test_client(
+        gateway._mcp_server,
+        credential=created.secret,  # noqa: SLF001
+    ) as client:
         result = await client.list_tools()
 
     assert {tool.name for tool in result.tools} == {"alpha-add"}
@@ -228,12 +230,12 @@ async def test_mcp_call_tool_is_scoped_on_the_gateway_server(
     store, keys_db = key_store
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
     gateway = _gateway(table, keys_db)
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    gateway._ensure_native_transports()
 
-    async with create_test_client(gateway._mcp_server) as client:  # noqa: SLF001
+    async with create_native_test_client(
+        gateway._mcp_server,
+        credential=created.secret,  # noqa: SLF001
+    ) as client:
         allowed = await client.call_tool("alpha-add", {"a": 1, "b": 2})
         denied = await _mcp_error_message(client, "beta-echo", {"text": "hello"})
 
@@ -248,12 +250,12 @@ async def test_mcp_operator_token_is_refused_when_keys_are_configured(
     """A credential every client could share is not a client identity."""
     _, keys_db = key_store
     gateway = _gateway(table, keys_db, tokens=["operator-token"])
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: "operator-token",
-    )
+    gateway._ensure_native_transports()
 
-    async with create_test_client(gateway._mcp_server) as client:  # noqa: SLF001
+    async with create_native_test_client(
+        gateway._mcp_server,
+        credential="operator-token",  # noqa: SLF001
+    ) as client:
         message = await _mcp_error_message(client, "alpha-add", {"a": 1, "b": 2})
 
     assert "operator tokens are not accepted" in message
@@ -268,12 +270,12 @@ async def test_allow_operator_token_readmits_it(table, key_store, monkeypatch):
         tokens=["operator-token"],
         allow_operator_token=True,
     )
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: "operator-token",
-    )
+    gateway._ensure_native_transports()
 
-    async with create_test_client(gateway._mcp_server) as client:  # noqa: SLF001
+    async with create_native_test_client(
+        gateway._mcp_server,
+        credential="operator-token",  # noqa: SLF001
+    ) as client:
         result = await client.list_tools()
 
     assert {tool.name for tool in result.tools} == {"alpha-add", "beta-echo"}
@@ -356,13 +358,13 @@ def test_httpserver_gateway_is_scoped(table, key_store):
     url = _serve(gateway)
     try:
         status, _, body = _request(
-            url, "/openapi.json", headers=_bearer(created.secret)
+            url, "/openapi/openapi.json", headers=_bearer(created.secret)
         )
         denied_status, _, denied_body = _request(
-            url, "/tools/beta/echo", {"text": "hello"}, _bearer(created.secret)
+            url, "/openapi/tools/beta/echo", {"text": "hello"}, _bearer(created.secret)
         )
     finally:
-        gateway._openapi_app.shutdown()  # noqa: SLF001 - test shim
+        gateway.app.shutdown()
 
     paths = json.loads(body)["paths"]
     assert status == 200

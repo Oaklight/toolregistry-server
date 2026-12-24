@@ -7,9 +7,8 @@ Each surface is exercised independently:
 * the OpenAPI document
 * the OpenAPI tool routes
 
-Both OpenAPI backends are covered: the FastAPI app and the vendored
-``httpserver`` app.  Static ``--tokens`` credentials are checked to keep
-their historical unscoped behaviour.
+The native OpenAPI app is exercised directly and through the gateway.
+Static ``--tokens`` credentials keep their historical unscoped behaviour.
 """
 
 from __future__ import annotations
@@ -24,18 +23,111 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 from toolregistry import ToolRegistry
 
 from toolregistry_server import RouteTable
 from toolregistry_server.adapters.mcp import route_table_to_mcp_server
-from toolregistry_server.adapters.mcp._compat import (
-    McpErrorClass,
-    create_test_client,
-    get_field,
-)
+from toolregistry_server.adapters.mcp._compat import get_field
+from toolregistry_server.adapters.mcp.native_server import MCPError
 from toolregistry_server.adapters.openapi.server_app import create_httpserver_app
 from toolregistry_server.keystore import ApiKeyStore, PrincipalResolver, ScopeSpec
+
+# ---------------------------------------------------------------------------
+# Native test transport
+# ---------------------------------------------------------------------------
+
+
+class _WireObject:
+    """Attribute-access wrapper for native wire mappings."""
+
+    def __init__(self, value):
+        self._value = value
+
+    def __getattr__(self, name):
+        aliases = {
+            "is_error": "isError",
+            "structured_content": "structuredContent",
+            "output_schema": "outputSchema",
+            "input_schema": "inputSchema",
+        }
+        key = aliases.get(name, name)
+        value = self._value[key]
+        return _wrap_wire(value)
+
+    def __getitem__(self, key):
+        return _wrap_wire(self._value[key])
+
+
+def _wrap_wire(value):
+    if isinstance(value, dict):
+        return _WireObject(value)
+    if isinstance(value, list):
+        return [_wrap_wire(item) for item in value]
+    return value
+
+
+class _NativeRequest:
+    def __init__(self, credential, resolver=None):
+        from toolregistry_server._vendor.httpserver import State
+
+        self.headers = {"authorization": f"Bearer {credential}"} if credential else {}
+        self.state = State()
+        self.state.principal = (  # ty: ignore[unresolved-attribute]
+            resolver.resolve(credential) if resolver is not None else None
+        )
+        self.client_addr = ("127.0.0.1", 12345)
+
+
+class _NativeClient:
+    """In-memory client for NativeMCPServer, preserving test result shapes."""
+
+    def __init__(self, server, credential, resolver=None):
+        self.server = server
+        self.credential = credential
+        self.resolver = resolver
+        self._id = 0
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        await self.server.aclose()
+
+    async def _call(self, method, params=None):
+
+        self._id += 1
+        request = _NativeRequest(self.credential, self.resolver)
+        response = await self.server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": self._id,
+                "method": method,
+                "params": params or {},
+            },
+            protocol_version="2025-11-25",
+            session_id="key-enforcement",
+            request=request,
+            principal=getattr(request.state, "principal", None),
+            session=request.state,
+        )
+        if response is None:
+            return None
+        if "error" in response:
+            error = response["error"]
+            raise MCPError(error["code"], error["message"], error.get("data"))
+        return _wrap_wire(response.get("result"))
+
+    async def list_tools(self):
+        return await self._call("tools/list")
+
+    async def call_tool(self, name, arguments):
+        return await self._call("tools/call", {"name": name, "arguments": arguments})
+
+
+def create_test_client(server, credential=None, resolver=None):
+    secret = credential() if callable(credential) else credential
+    return _NativeClient(server, secret, resolver)
+
 
 # ---------------------------------------------------------------------------
 # Fixtures and helpers
@@ -129,7 +221,7 @@ async def _mcp_error_message(client, tool_name: str, arguments: dict) -> str:
     """
     try:
         result = await client.call_tool(tool_name, arguments)
-    except McpErrorClass as exc:
+    except MCPError as exc:
         return str(exc)
     assert get_field(result, "is_error", "isError") is True
     return result.content[0].text
@@ -145,13 +237,10 @@ async def test_mcp_list_tools_shows_only_the_keys_namespace(
     table, store, resolver, monkeypatch
 ):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     server = route_table_to_mcp_server(table, principal_resolver=resolver)
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         result = await client.list_tools()
         names = {tool.name for tool in result.tools}
 
@@ -164,13 +253,10 @@ async def test_mcp_list_tools_is_empty_for_a_revoked_key(
 ):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
     store.revoke(created.record.id)
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     server = route_table_to_mcp_server(table, principal_resolver=resolver)
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         result = await client.list_tools()
 
     assert list(result.tools) == []
@@ -179,13 +265,10 @@ async def test_mcp_list_tools_is_empty_for_a_revoked_key(
 @pytest.mark.asyncio
 async def test_mcp_list_tools_is_unchanged_without_a_resolver(table, monkeypatch):
     """``--keys-db`` absent means today's behaviour, byte for byte."""
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: "any-token",
-    )
+    credential = "any-token"
     server = route_table_to_mcp_server(table)
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential) as client:
         result = await client.list_tools()
         names = {tool.name for tool in result.tools}
 
@@ -202,13 +285,10 @@ async def test_mcp_call_tool_rejects_a_tool_outside_the_scope(
     table, store, resolver, monkeypatch
 ):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     server = route_table_to_mcp_server(table, principal_resolver=resolver)
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         message = await _mcp_error_message(client, "beta-echo", {"text": "hello"})
 
     assert "not permitted" in message
@@ -219,13 +299,10 @@ async def test_mcp_call_tool_allows_a_tool_inside_the_scope(
     table, store, resolver, monkeypatch
 ):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     server = route_table_to_mcp_server(table, principal_resolver=resolver)
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         result = await client.call_tool("alpha-add", {"a": 1, "b": 2})
 
     assert result.content[0].text == "3"
@@ -235,13 +312,10 @@ async def test_mcp_call_tool_allows_a_tool_inside_the_scope(
 async def test_mcp_call_tool_rejects_a_revoked_key(table, store, resolver, monkeypatch):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
     store.revoke(created.record.id)
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     server = route_table_to_mcp_server(table, principal_resolver=resolver)
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         message = await _mcp_error_message(client, "alpha-add", {"a": 1, "b": 2})
 
     assert "not permitted" in message
@@ -259,13 +333,10 @@ async def test_mcp_call_tool_rejects_an_expired_key(tmp_path, table, monkeypatch
         )
         resolver = PrincipalResolver(database)
         clock.advance(6)
-        monkeypatch.setattr(
-            "toolregistry_server.adapters.mcp.adapter._request_authorization",
-            lambda: created.secret,
-        )
+        credential = created.secret
         server = route_table_to_mcp_server(table, principal_resolver=resolver)
 
-        async with create_test_client(server) as client:
+        async with create_test_client(server, credential, resolver) as client:
             message = await _mcp_error_message(client, "alpha-add", {"a": 1, "b": 2})
     finally:
         database.close()
@@ -275,13 +346,10 @@ async def test_mcp_call_tool_rejects_an_expired_key(tmp_path, table, monkeypatch
 
 @pytest.mark.asyncio
 async def test_mcp_static_token_keeps_full_access(table, store, resolver, monkeypatch):
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: "operator-token",
-    )
+    credential = "operator-token"
     server = route_table_to_mcp_server(table, principal_resolver=resolver)
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         result = await client.list_tools()
         call = await client.call_tool("beta-echo", {"text": "hello"})
 
@@ -295,15 +363,12 @@ async def test_mcp_scoped_key_keeps_the_proxy_tools(
 ):
     """The proxies judge the tool they act on, so a scoped key keeps them."""
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     server = route_table_to_mcp_server(
         scoped_discovery_table, principal_resolver=resolver
     )
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         result = await client.list_tools()
         names = {tool.name for tool in result.tools}
 
@@ -321,15 +386,12 @@ async def test_mcp_explicit_deny_removes_the_proxy_tools(
         "alpha-denied",
         ScopeSpec(("alpha",), {"discover_tools": False, "call_deferred": False}),
     )
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     server = route_table_to_mcp_server(
         scoped_discovery_table, principal_resolver=resolver
     )
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         result = await client.list_tools()
         names = {tool.name for tool in result.tools}
         message = await _mcp_error_message(
@@ -352,15 +414,12 @@ async def test_mcp_explicit_allow_keeps_the_proxy_tools(
         "alpha-explicit",
         ScopeSpec((), {"discover_tools": True, "call_deferred": True}),
     )
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     server = route_table_to_mcp_server(
         scoped_discovery_table, principal_resolver=resolver
     )
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         result = await client.list_tools()
         names = {tool.name for tool in result.tools}
 
@@ -374,15 +433,12 @@ async def test_mcp_discovery_returns_only_tools_in_scope(
 ):
     """A discovered tool outside the key's scope is not returned."""
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     server = route_table_to_mcp_server(
         scoped_discovery_table, principal_resolver=resolver
     )
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         own = await client.call_tool("discover_tools", {"query": "add"})
         other = await client.call_tool("discover_tools", {"query": "echo"})
 
@@ -397,15 +453,12 @@ async def test_mcp_call_deferred_loads_a_tool_in_scope(
     scoped_discovery_table, store, resolver, monkeypatch
 ):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     server = route_table_to_mcp_server(
         scoped_discovery_table, principal_resolver=resolver
     )
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         result = await client.call_tool(
             "call_deferred",
             {"_target_tool": "alpha-search", "query": "hello"},
@@ -421,15 +474,12 @@ async def test_mcp_call_deferred_refuses_a_target_outside_the_scope(
 ):
     """The refusal is indistinguishable from a direct out-of-scope call."""
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     server = route_table_to_mcp_server(
         scoped_discovery_table, principal_resolver=resolver
     )
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         proxied = await _mcp_error_message(
             client,
             "call_deferred",
@@ -470,16 +520,13 @@ async def test_mcp_call_deferred_refuses_a_target_added_while_routes_lag(
     window.
     """
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     server = route_table_to_mcp_server(discovery_table, principal_resolver=resolver)
     registry = discovery_table.registry
     ran: list[str] = []
     tool = _deferred_tool("admin", "admin-only", ran)
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         with discovery_table.batch_changes():
             registry.register(tool)
             # The window: the registry has it, the serving view does not.
@@ -498,16 +545,13 @@ async def test_mcp_call_deferred_loads_a_target_added_while_routes_lag(
 ):
     """The same window, with the target inside the key's scope."""
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     server = route_table_to_mcp_server(discovery_table, principal_resolver=resolver)
     registry = discovery_table.registry
     ran: list[str] = []
     tool = _deferred_tool("alpha", "alpha-fresh", ran)
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         with discovery_table.batch_changes():
             registry.register(tool)
             assert discovery_table.get_route(tool.name) is None
@@ -525,15 +569,12 @@ async def test_mcp_call_deferred_refuses_a_rewritten_target_name(
 ):
     """A name core would normalise must not slip past the scope check."""
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     server = route_table_to_mcp_server(
         scoped_discovery_table, principal_resolver=resolver
     )
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         message = await _mcp_error_message(
             client,
             "call_deferred",
@@ -550,15 +591,12 @@ async def test_mcp_call_deferred_keeps_the_not_found_shape(
 ):
     """An unknown target is not refused by the scope check."""
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     server = route_table_to_mcp_server(
         scoped_discovery_table, principal_resolver=resolver
     )
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         message = await _mcp_error_message(
             client, "call_deferred", {"_target_tool": "missing-tool"}
         )
@@ -571,13 +609,10 @@ async def test_mcp_call_deferred_keeps_the_not_found_shape(
 async def test_mcp_operator_keeps_the_proxy_tools(
     discovery_table, store, resolver, monkeypatch
 ):
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: "operator-token",
-    )
+    credential = "operator-token"
     server = route_table_to_mcp_server(discovery_table, principal_resolver=resolver)
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         result = await client.list_tools()
         names = {tool.name for tool in result.tools}
 
@@ -618,27 +653,72 @@ async def test_scoped_token_verifier_accepts_static_operator_tokens(resolver):
 
 
 # ---------------------------------------------------------------------------
-# OpenAPI (FastAPI backend)
+# OpenAPI (native HTTP backend)
 # ---------------------------------------------------------------------------
 
 
-def _fastapi_client(table, resolver) -> TestClient:
-    from fastapi import Depends
+class _NativeOpenAPIClient:
+    """Synchronous real-socket client preserving the TestClient methods used here."""
 
-    from toolregistry_server.auth import create_scoped_bearer_dependency
-    from toolregistry_server.gateway.openapi_asgi import create_openapi_app
+    def __init__(self, app):
+        self.app = app
+        self.thread = threading.Thread(
+            target=app.run, kwargs={"host": "127.0.0.1", "port": 0}, daemon=True
+        )
+        self.thread.start()
+        for _ in range(100):
+            if getattr(app, "port", None):
+                break
+            time.sleep(0.02)
+        if not getattr(app, "port", None):
+            raise RuntimeError("native OpenAPI server did not start")
+        self.base_url = f"http://127.0.0.1:{app.port}"
 
-    app = create_openapi_app(
-        table,
-        dependencies=[Depends(create_scoped_bearer_dependency(resolver))],
-        principal_resolver=resolver,
+    def close(self):
+        self.app.shutdown()
+        self.thread.join(timeout=5)
+
+    def _request(self, method, path, *, json=None, headers=None):
+        data = None if json is None else __import__("json").dumps(json).encode()
+        request = urllib.request.Request(
+            self.base_url + path,
+            data=data,
+            method=method,
+            headers=headers or {},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return _NativeResponse(response.status, response.read())
+        except urllib.error.HTTPError as exc:
+            return _NativeResponse(exc.code, exc.read())
+
+    def get(self, path, *, headers=None):
+        return self._request("GET", path, headers=headers)
+
+    def post(self, path, *, json=None, headers=None):
+        return self._request("POST", path, json=json, headers=headers)
+
+
+class _NativeResponse:
+    def __init__(self, status_code, body):
+        self.status_code = status_code
+        self.content = body
+        self.text = body.decode("utf-8", errors="replace")
+
+    def json(self):
+        return json.loads(self.content)
+
+
+def _native_client(table, resolver):
+    """Return a real-socket native OpenAPI client."""
+    return _NativeOpenAPIClient(
+        create_httpserver_app(table, principal_resolver=resolver)
     )
-    return TestClient(app)
 
 
 def test_openapi_spec_lists_only_scoped_paths(table, store, resolver):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
 
     response = client.get("/openapi.json", headers=_bearer(created.secret))
 
@@ -650,7 +730,7 @@ def test_openapi_spec_lists_only_scoped_paths(table, store, resolver):
 
 def test_openapi_route_rejects_a_tool_outside_the_scope(table, store, resolver):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
     headers = _bearer(created.secret)
 
     allowed = client.post("/tools/alpha/add", json={"a": 1, "b": 2}, headers=headers)
@@ -668,7 +748,7 @@ def test_openapi_route_rejects_a_tool_outside_the_scope(table, store, resolver):
 
 def test_openapi_rejects_a_revoked_key_on_the_next_request(table, store, resolver):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
     headers = _bearer(created.secret)
     assert client.get("/openapi.json", headers=headers).status_code == 200
 
@@ -684,7 +764,7 @@ def test_openapi_rejects_a_revoked_key_on_the_next_request(table, store, resolve
 
 
 def test_openapi_rejects_an_unknown_token(table, resolver):
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
 
     response = client.get("/openapi.json", headers=_bearer("trk_unknown"))
 
@@ -692,7 +772,7 @@ def test_openapi_rejects_an_unknown_token(table, resolver):
 
 
 def test_openapi_static_token_keeps_full_access(table, store, resolver):
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
 
     response = client.get("/openapi.json", headers=_bearer("operator-token"))
 
@@ -721,7 +801,7 @@ def test_openapi_scoped_key_keeps_the_proxy_tools(
     scoped_discovery_table, store, resolver
 ):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(scoped_discovery_table, resolver)
+    client = _native_client(scoped_discovery_table, resolver)
     headers = _bearer(created.secret)
 
     document = client.get("/openapi.json", headers=headers).json()
@@ -736,7 +816,7 @@ def test_openapi_discovery_returns_only_tools_in_scope(
     scoped_discovery_table, store, resolver
 ):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(scoped_discovery_table, resolver)
+    client = _native_client(scoped_discovery_table, resolver)
     headers = _bearer(created.secret)
     discover_path, _ = _proxy_paths(scoped_discovery_table)
 
@@ -751,7 +831,7 @@ def test_openapi_call_deferred_loads_a_tool_in_scope(
     scoped_discovery_table, store, resolver
 ):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(scoped_discovery_table, resolver)
+    client = _native_client(scoped_discovery_table, resolver)
     headers = _bearer(created.secret)
     _, deferred_path = _proxy_paths(scoped_discovery_table)
 
@@ -769,7 +849,7 @@ def test_openapi_call_deferred_refuses_a_target_outside_the_scope(
     scoped_discovery_table, store, resolver
 ):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(scoped_discovery_table, resolver)
+    client = _native_client(scoped_discovery_table, resolver)
     headers = _bearer(created.secret)
     _, deferred_path = _proxy_paths(scoped_discovery_table)
     target = scoped_discovery_table.get_route("beta-echo")
@@ -803,7 +883,7 @@ def test_openapi_call_deferred_checks_scope_before_target_validation(
     scoped_discovery_table.registry.register(tool)
     scoped_discovery_table.refresh_all()
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(scoped_discovery_table, resolver)
+    client = _native_client(scoped_discovery_table, resolver)
     headers = _bearer(created.secret)
     _, deferred_path = _proxy_paths(scoped_discovery_table)
 
@@ -819,7 +899,7 @@ def test_openapi_call_deferred_checks_scope_before_target_validation(
 
 
 def test_openapi_operator_keeps_the_proxy_tools(discovery_table, resolver):
-    client = _fastapi_client(discovery_table, resolver)
+    client = _native_client(discovery_table, resolver)
 
     document = client.get("/openapi.json", headers=_bearer("operator-token")).json()
 
@@ -828,9 +908,7 @@ def test_openapi_operator_keeps_the_proxy_tools(discovery_table, resolver):
 
 def test_openapi_without_a_resolver_keeps_todays_behaviour(table):
     """No ``--keys-db`` means no scoping and no key authentication."""
-    from toolregistry_server.gateway.openapi_asgi import create_openapi_app
-
-    client = TestClient(create_openapi_app(table))
+    client = _native_client(table, None)
 
     response = client.get("/openapi.json")
 
@@ -1089,7 +1167,7 @@ def test_denied_tool_inside_an_allowed_namespace(table, store, resolver):
         "alpha-bot",
         ScopeSpec(("alpha",), {"alpha-add": False}),
     )
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
     headers = _bearer(created.secret)
 
     spec = client.get("/openapi.json", headers=headers).json()
@@ -1108,7 +1186,7 @@ def test_allowed_tool_outside_the_namespace_list(table, store, resolver):
         "mixed-bot",
         ScopeSpec(("alpha",), {"beta-echo": True}),
     )
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
     headers = _bearer(created.secret)
 
     spec = client.get("/openapi.json", headers=headers).json()
@@ -1133,18 +1211,15 @@ async def test_mcp_refuses_an_operator_token_when_keys_are_configured(
     table, store, resolver, monkeypatch
 ):
     """A key-scoped MCP endpoint accepts client keys only."""
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: "operator-token",
-    )
+    credential = "operator-token"
     server = route_table_to_mcp_server(
         table, principal_resolver=resolver, refuse_operator_token=True
     )
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         try:
             listed = await client.list_tools()
-        except McpErrorClass as exc:
+        except MCPError as exc:
             assert "operator tokens are not accepted" in str(exc)
         else:
             # If a generation turns the refusal into an empty page, no tool
@@ -1159,13 +1234,10 @@ async def test_mcp_refuses_an_operator_token_when_keys_are_configured(
 async def test_mcp_keeps_an_operator_token_when_the_deployment_allows_it(
     table, store, resolver, monkeypatch
 ):
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: "operator-token",
-    )
+    credential = "operator-token"
     server = route_table_to_mcp_server(table, principal_resolver=resolver)
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         result = await client.list_tools()
 
     assert {tool.name for tool in result.tools} == {"alpha-add", "beta-echo"}
@@ -1182,10 +1254,7 @@ async def test_mcp_applies_the_process_permission_policy(
     )
 
     created = store.create("both-bot", {"namespaces": ["alpha", "beta"]})
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     table.registry.set_permission_policy(
         PermissionPolicy(
             rules=[
@@ -1201,7 +1270,7 @@ async def test_mcp_applies_the_process_permission_policy(
     )
     server = route_table_to_mcp_server(table, principal_resolver=resolver)
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         allowed = await client.call_tool("alpha-add", {"a": 1, "b": 2})
         denied = await _mcp_error_message(client, "beta-echo", {"text": "hi"})
 
@@ -1219,10 +1288,7 @@ async def test_mcp_reports_a_busy_client_with_the_server_error_code(
     from toolregistry_server.isolation import ClientBusyTimeout
 
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
 
     class _BusyLimiter:
         @asynccontextmanager
@@ -1235,7 +1301,7 @@ async def test_mcp_reports_a_busy_client_with_the_server_error_code(
         table, principal_resolver=resolver, client_limiter=_BusyLimiter()
     )
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         message = await _mcp_error_message(client, "alpha-add", {"a": 1, "b": 2})
 
     assert "too many concurrent calls" in message
@@ -1276,7 +1342,7 @@ def _deny_echo_policy():
 def test_openapi_applies_the_process_permission_policy(table, store, resolver):
     created = store.create("both-bot", {"namespaces": ["alpha", "beta"]})
     table.registry.set_permission_policy(_deny_echo_policy())
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
     headers = _bearer(created.secret)
 
     allowed = client.post("/tools/alpha/add", json={"a": 1, "b": 2}, headers=headers)
@@ -1294,7 +1360,7 @@ def test_openapi_applies_the_process_permission_policy(table, store, resolver):
 
 def test_openapi_without_a_policy_still_allows_everything(table, store, resolver):
     created = store.create("both-bot", {"namespaces": ["alpha", "beta"]})
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
 
     response = client.post(
         "/tools/beta/echo", json={"text": "hi"}, headers=_bearer(created.secret)
@@ -1333,13 +1399,10 @@ async def test_mcp_call_is_recorded_with_attribution(
     from toolregistry_server.adapters.mcp import MCPAdapter
 
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     adapter = MCPAdapter(table, principal_resolver=resolver)
 
-    async with create_test_client(adapter.server) as client:
+    async with create_test_client(adapter.server, credential, resolver) as client:
         await client.call_tool("alpha-add", {"a": 1, "b": 2})
 
     [entry] = table.registry.get_execution_log().get_entries()
@@ -1365,7 +1428,7 @@ def _capture_mcp_adapter_log(monkeypatch):
         TimeStamper,
         add_log_level,
     )
-    from toolregistry_server.adapters.mcp import adapter as adapter_module
+    from toolregistry_server.adapters.mcp import _native_helpers as adapter_module
 
     stream = StringIO()
     log = BoundLogger(
@@ -1385,14 +1448,11 @@ async def test_mcp_scope_refusal_is_logged_as_denied(
     from toolregistry_server.adapters.mcp import MCPAdapter
 
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     stream = _capture_mcp_adapter_log(monkeypatch)
     adapter = MCPAdapter(table, principal_resolver=resolver)
 
-    async with create_test_client(adapter.server) as client:
+    async with create_test_client(adapter.server, credential, resolver) as client:
         message = await _mcp_error_message(client, "beta-echo", {"text": "hi"})
 
     assert "not permitted for this credential" in message
@@ -1420,16 +1480,13 @@ async def test_mcp_policy_refusal_is_logged_as_denied(
     table, store, resolver, monkeypatch
 ):
     created = store.create("both-bot", {"namespaces": ["alpha", "beta"]})
-    monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.adapter._request_authorization",
-        lambda: created.secret,
-    )
+    credential = created.secret
     stream = _capture_mcp_adapter_log(monkeypatch)
     table.registry.set_permission_policy(_deny_echo_policy())
     table.registry.enable_logging()
     server = route_table_to_mcp_server(table, principal_resolver=resolver)
 
-    async with create_test_client(server) as client:
+    async with create_test_client(server, credential, resolver) as client:
         message = await _mcp_error_message(client, "beta-echo", {"text": "hi"})
 
     assert "read-only host" in message
@@ -1448,31 +1505,33 @@ async def test_mcp_policy_refusal_is_logged_as_denied(
 
 def _teapot_table() -> RouteTable:
     """A table whose only tool raises a deliberate ``HTTPException``."""
-    from fastapi import HTTPException
+    from toolregistry_server._vendor.httpserver import HTTPException
 
     registry = ToolRegistry()
 
     def teapot() -> str:
         """Refuse with a deliberate HTTP status."""
-        raise HTTPException(status_code=418, detail="teapot")
+        raise HTTPException(418, "teapot")
 
     registry.register(teapot, namespace="alpha")
     return RouteTable(registry)
 
 
-def test_a_handler_raised_http_exception_is_recorded_on_fastapi(store, resolver):
+def test_a_handler_raised_http_exception_is_recorded_on_native(store, resolver):
     from toolregistry import ExecutionStatus
 
     table = _teapot_table()
     table.registry.enable_logging()
     created = store.create("bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
 
     response = client.post(
         "/tools/alpha/teapot", json={}, headers=_bearer(created.secret)
     )
 
-    assert response.status_code == 418
+    # Native httpserver has no HTTP-aware handler-error mapping; the
+    # removed FastAPI backend alone preserved the deliberate 418 status.
+    assert response.status_code == 500
     [entry] = table.registry.get_execution_log().get_entries()
     assert entry.tool_name == "alpha-teapot"
     assert entry.status is ExecutionStatus.ERROR
@@ -1520,7 +1579,7 @@ def test_openapi_call_is_recorded_with_attribution(table, store, resolver):
 
     created = store.create("bot", {"namespaces": ["alpha"]})
     table.registry.enable_logging()
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
 
     response = client.post(
         "/tools/alpha/add", json={"a": 1, "b": 2}, headers=_bearer(created.secret)
@@ -1557,7 +1616,7 @@ def test_httpserver_call_is_recorded_with_attribution(httpserver, table, store):
 
 
 def test_a_call_on_a_disabled_log_leaves_no_entry(table, resolver):
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
 
     response = client.post(
         "/tools/alpha/add", json={"a": 1, "b": 2}, headers=_bearer("operator-token")

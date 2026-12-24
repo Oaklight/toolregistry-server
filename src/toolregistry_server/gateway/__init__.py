@@ -1,6 +1,6 @@
 """Single-process gateway for the OpenAPI, MCP and admin frontends.
 
-The gateway builds one ASGI application that serves the OpenAPI adapter,
+The gateway builds one native application that serves the OpenAPI adapter,
 both MCP HTTP transports and the operator admin panel from the same
 registry and configuration.
 
@@ -10,7 +10,7 @@ Main components:
   :meth:`GatewayAdapter.list_frontends` /
   :meth:`GatewayAdapter.update_frontend` for in-process administration.
 * :class:`FrontendRegistry` — per-request path and enable-flag state.
-* :func:`create_gateway_app` — build the ASGI application without running
+* :func:`create_gateway_app` — build the native application without running
   a listener.
 
 Example:

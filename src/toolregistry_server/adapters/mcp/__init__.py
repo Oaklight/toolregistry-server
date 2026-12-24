@@ -41,8 +41,6 @@ from .. import Adapter
 logger = get_logger()
 
 if TYPE_CHECKING:
-    from mcp.server.lowlevel import Server
-
     from ...keystore import PrincipalResolver
     from ...oauth import OAuthSettings
     from ...route_table import RouteTable
@@ -64,7 +62,7 @@ def route_table_to_mcp_server(
     principal_resolver: "PrincipalResolver | None" = None,
     refuse_operator_token: bool = False,
     client_limiter: Any | None = None,
-) -> "Server":
+) -> Any:
     """Create an MCP low-level server from a RouteTable.
 
     Registers list_tools and call_tool handlers that read directly
@@ -89,10 +87,8 @@ def route_table_to_mcp_server(
     Returns:
         A configured MCP Server instance.
 
-    Raises:
-        ImportError: If MCP SDK is not installed.
     """
-    from .adapter import route_table_to_mcp_server as _route_table_to_mcp_server
+    from .native_server import create_native_mcp_server as _route_table_to_mcp_server
 
     return _route_table_to_mcp_server(
         route_table,
@@ -112,7 +108,7 @@ def route_table_to_mcp_server(
 # ---------------------------------------------------------------------------
 
 
-async def run_stdio(server: "Server") -> None:
+async def run_stdio(server: Any) -> None:
     """Run an MCP server over stdio transport.
 
     Args:
@@ -124,7 +120,7 @@ async def run_stdio(server: "Server") -> None:
 
 
 async def run_sse(
-    server: "Server",
+    server: Any,
     host: str = "127.0.0.1",
     port: int = 8000,
     path: str = "/sse",
@@ -143,7 +139,7 @@ async def run_sse(
 
 
 async def run_streamable_http(
-    server: "Server",
+    server: Any,
     host: str = "127.0.0.1",
     port: int = 8000,
     path: str = "/mcp",
@@ -331,7 +327,7 @@ class MCPAdapter(Adapter):
         )
 
     @property
-    def server(self) -> "Server":
+    def server(self) -> Any:
         """The MCP Server instance."""
         return self._server
 

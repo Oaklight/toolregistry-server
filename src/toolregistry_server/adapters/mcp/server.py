@@ -1,207 +1,181 @@
-"""MCP server runner functions.
+"""Native MCP transport runners.
 
-This module provides functions to run an MCP server with different transports:
-- stdio: Standard input/output transport
-- SSE: Server-Sent Events over HTTP
-- streamable-http: Streamable HTTP transport
-
-The server should be created using route_table_to_mcp_server() from adapter.py,
-then run using the functions in this module.
-
-Example:
-    ```python
-    from toolregistry import ToolRegistry
-    from toolregistry_server import RouteTable
-    from toolregistry_server.mcp import route_table_to_mcp_server, run_stdio
-
-    registry = ToolRegistry()
-    route_table = RouteTable(registry)
-    server = route_table_to_mcp_server(route_table)
-    asyncio.run(run_stdio(server))
-    ```
+The official SDK remains in separate client and hub-shim compatibility paths.
+These runners use the vendored stdlib-only MCP server and httpserver stack.
 """
 
+from __future__ import annotations
+
 import asyncio
-from typing import TYPE_CHECKING
+import contextvars
+import sys
+from typing import TYPE_CHECKING, Any, TypeAlias
+from urllib.parse import urlparse
 
+from ..._vendor.httpserver import (
+    App,
+    JSONResponse,
+    Request,
+    Response,
+    StreamingResponse,
+)
 from ..._vendor.structlog import get_logger
-
-logger = get_logger()
+from ..._vendor_loader import import_vendored_module
+from ...gateway.native_app import _drain_unread_body, _strip_raw_prefix
+from ...gateway.native_auth import authenticate_request, json_error
 
 if TYPE_CHECKING:
-    from mcp.server.lowlevel import Server
-    from starlette.applications import Starlette
-
     from ...keystore import PrincipalResolver
 
+logger = get_logger()
+HttpResponse: TypeAlias = Response | StreamingResponse
+mcp_server = import_vendored_module("mcp_server", ("httpserver", "jsonrpc", "sse"))
+_STANDALONE_STATE: contextvars.ContextVar[dict[str, Any] | None] = (
+    contextvars.ContextVar("native_standalone_http_state", default=None)
+)
 
-def _make_http_exception_handlers() -> dict:
-    """Return Starlette exception_handlers that emit JSON-RPC-shaped errors.
 
-    Claude Code probes OAuth discovery endpoints (``.well-known/oauth-*``)
-    before connecting to remote MCP servers. The error response must NOT
-    use OAuth 2.0 error format (``error`` + ``error_description`` fields
-    per RFC 6749 §5.2), because Claude Code would interpret that as
-    "OAuth is present but misconfigured" rather than "no OAuth needed".
+def _prm_scopes(
+    authorization_servers: list[str] | None,
+    scopes_supported: list[str] | tuple[str, ...] | None,
+) -> list[str] | None:
+    """Return the scopes to advertise in protected-resource metadata.
 
-    Instead we use a plain JSON format that is clearly non-OAuth, so
-    the client correctly treats the 404 as "no OAuth required".
+    External issuers make this field opt-in; without one the historical
+    generic ``mcp`` scope is retained.
     """
-    from starlette.exceptions import HTTPException
-    from starlette.requests import Request
-    from starlette.responses import JSONResponse
+    if authorization_servers:
+        return list(scopes_supported) if scopes_supported else None
+    return list(scopes_supported) if scopes_supported else ["mcp"]
 
-    async def _json_http_error(request: Request, exc: HTTPException) -> JSONResponse:
+
+def _make_http_exception_handlers() -> dict[int, Any]:
+    """Return native JSON error handlers for unmatched routes and methods.
+
+    The payload deliberately uses ``detail`` rather than OAuth error fields so
+    discovery probes interpret the response as "no OAuth required".
+    """
+
+    async def _json_http_error(request: Request, exc: Any) -> JSONResponse:
+        detail = (
+            getattr(exc, "detail", None) or getattr(exc, "message", None) or str(exc)
+        )
         return JSONResponse(
-            {"detail": exc.detail},
-            status_code=exc.status_code,
+            {"detail": detail},
+            status_code=getattr(exc, "status_code", 500),
         )
 
     return {404: _json_http_error, 405: _json_http_error}
 
 
-async def run_stdio(server: "Server") -> None:
-    """Run an MCP server over stdio transport.
+class _PublicPathApp(App):
+    """Expose one internal app at a public path with metadata and auth."""
 
-    This is the simplest transport, suitable for local tool execution
-    where the MCP client spawns the server as a subprocess.
+    def __init__(
+        self,
+        internal: App,
+        path: str,
+        *,
+        route_path: str | None = None,
+        on_startup=None,
+        on_shutdown=None,
+    ):
+        super().__init__(max_body_size=64 * 1024 * 1024)
+        self._internal = internal
+        self._path = path.rstrip("/") or "/"
+        self._route_path = (route_path or path).rstrip("/") or "/"
+        if on_startup is not None:
+            self.on_startup(on_startup)
+        if on_shutdown is not None:
+            self.on_shutdown(on_shutdown)
 
-    Args:
-        server: The MCP Server instance to run.
-    """
-    try:
-        from mcp.server.stdio import stdio_server
-    except ImportError as e:
-        raise ImportError(
-            "MCP SDK is required for MCP support. "
-            "Install with: pip install toolregistry-server[mcp]"
-        ) from e
+    def _internal_path(self, path: str) -> str | None:
+        prefix = self._route_path
+        if prefix == "/":
+            return path
+        if path == prefix:
+            return "/"
+        if path.startswith(prefix + "/"):
+            return path[len(prefix) :] or "/"
+        return None
 
-    logger.info("Starting MCP server with stdio transport")
-    try:
-        async with stdio_server() as (read, write):
-            from ._compat import tools_changed_notification_options
+    async def _dispatch(self, request: Request, context: Any | None = None):
+        """Copy connection-local drain state onto the request."""
+        state = _STANDALONE_STATE.get()
+        if state is not None:
+            request.state.standalone_state = state  # ty: ignore[unresolved-attribute]
+        return await super()._dispatch(request, context)
 
-            await server.run(
-                read,
-                write,
-                server.create_initialization_options(
-                    notification_options=tools_changed_notification_options(),
-                ),
-            )
-    except KeyboardInterrupt:
-        logger.info("MCP stdio server shutdown requested (KeyboardInterrupt)")
-    except asyncio.CancelledError:
-        logger.info("MCP stdio server shutdown requested (CancelledError)")
+    async def _route_request(
+        self, request: Request, context: Any | None = None
+    ) -> HttpResponse:
+        internal_path = self._internal_path(request.path)
+        if internal_path is None:
+            return json_error(404, "Not Found")
+        child = request._for_mount(
+            self._internal,
+            internal_path,
+            request.root_path.rstrip("/") + self._path,
+        )
+        child.raw_path = _strip_raw_prefix(
+            request.raw_path, self._route_path, internal_path
+        )
+        if hasattr(request.state, "standalone_state"):
+            child.state.standalone_state = request.state.standalone_state  # ty: ignore[unresolved-attribute]
+        return await self._internal._dispatch(child, context)
+
+    def _initial_route(self, method: str, path: str) -> Any:
+        internal_path = self._internal_path(path)
+        if internal_path is None:
+            return None
+        return self._internal._initial_route(method, internal_path)
+
+
+async def run_stdio(server: Any) -> None:
+    """Run a native MCP server over newline-delimited stdio."""
+    transport = server.create_stdio_transport()
+    reader = asyncio.StreamReader()
+    loop = asyncio.get_running_loop()
+    reader_protocol = asyncio.StreamReaderProtocol(reader)
+    await loop.connect_read_pipe(lambda: reader_protocol, sys.stdin)
+    writer_transport, writer_protocol = await loop.connect_write_pipe(
+        asyncio.streams.FlowControlMixin, sys.stdout.buffer
+    )
+    writer = asyncio.StreamWriter(writer_transport, writer_protocol, None, loop)
+    await transport.serve(reader, writer)
 
 
 def build_sse_app(
-    server: "Server",
-    *,
-    path: str = "/sse",
-    route_path: str | None = None,
-) -> "Starlette":
-    """Build a Starlette application for the SSE transport.
+    server: Any, *, path: str = "/sse", route_path: str | None = None
+) -> App:
+    """Build a native legacy SSE app at its public path.
 
-    Args:
-        server: The MCP Server instance to serve.
-        path: External path of the SSE endpoint.  The transport advertises
-            ``{path}/messages/`` to clients, so this must be the path the
-            client can reach even when *route_path* is different.
-        route_path: Internal path the GET route is registered at.  Defaults
-            to *path*.  The gateway passes ``"/"`` because it strips the
-            frontend prefix from the request scope before dispatch.
-
-    Returns:
-        A Starlette app serving the SSE stream and its message endpoint.
-
-    Raises:
-        ImportError: If the MCP SDK or Starlette is not installed.
+    ``route_path`` remains accepted for API compatibility.  Native dispatch
+    strips the frontend prefix before the internal routes, so the returned app
+    is wrapped at *path* when it differs from the internal root.
     """
-    try:
-        from mcp.server.sse import SseServerTransport
-        from starlette.applications import Starlette
-        from starlette.requests import Request
-        from starlette.responses import Response
-        from starlette.routing import Mount, Route
-    except ImportError as e:
-        raise ImportError(
-            "MCP SDK and Starlette are required for SSE transport. "
-            "Install with: pip install toolregistry-server[mcp] starlette uvicorn"
-        ) from e
-
-    route_path = path if route_path is None else route_path
-    messages_path = "/messages/" if route_path == "/" else f"{path}/messages/"
-
-    # The advertised endpoint is always the external path: a gateway strips
-    # its prefix before the internal route runs, but the client posts to the
-    # public URL.
-    sse = SseServerTransport(f"{path}/messages/")
-
-    async def handle_sse(request: Request) -> Response:
-        async with sse.connect_sse(
-            request.scope, request.receive, request._send
-        ) as streams:
-            from ._compat import tools_changed_notification_options
-
-            await server.run(
-                streams[0],
-                streams[1],
-                server.create_initialization_options(
-                    notification_options=tools_changed_notification_options(),
-                ),
-            )
-        # Return empty response to avoid NoneType error when client disconnects
-        return Response()
-
-    return Starlette(
-        routes=[
-            Route(route_path, endpoint=handle_sse, methods=["GET"]),
-            Mount(messages_path, app=sse.handle_post_message),
-        ],
-        exception_handlers=_make_http_exception_handlers(),
+    internal = server.create_legacy_sse_app(public_path_provider=lambda: path)
+    internal_path = path if route_path is None else route_path
+    if internal_path == "/":
+        return internal
+    app = _PublicPathApp(
+        internal,
+        path,
+        route_path=internal_path,
+        on_startup=internal._run_startup_hooks,
+        on_shutdown=internal._run_shutdown_hooks,
     )
+    for status, handler in _make_http_exception_handlers().items():
+        internal.errorhandler(status)(handler)
+    return app
 
 
 async def run_sse(
-    server: "Server",
-    host: str = "127.0.0.1",
-    port: int = 8000,
-    path: str = "/sse",
+    server: Any, host: str = "127.0.0.1", port: int = 8000, path: str = "/sse"
 ) -> None:
-    """Run an MCP server over SSE (Server-Sent Events) transport.
-
-    This transport is suitable for web-based MCP clients that connect
-    via HTTP and receive events through SSE.
-
-    Args:
-        server: The MCP Server instance to run.
-        host: Host address to bind to.
-        port: Port number to bind to.
-        path: URL path for the SSE endpoint.
-    """
-    try:
-        import uvicorn
-    except ImportError as e:
-        raise ImportError(
-            "uvicorn is required for SSE transport. "
-            "Install with: pip install toolregistry-server[mcp] starlette uvicorn"
-        ) from e
-
-    logger.info(f"Starting MCP server with SSE transport on {host}:{port}{path}")
-
+    """Run native legacy SSE on a TCP listener."""
     app = build_sse_app(server, path=path)
-
-    # Run with uvicorn
-    config = uvicorn.Config(app, host=host, port=port, log_level="info")
-    uvicorn_server = uvicorn.Server(config)
-
-    try:
-        await uvicorn_server.serve()
-    except KeyboardInterrupt:
-        logger.info("MCP SSE server shutdown requested (KeyboardInterrupt)")
-    except asyncio.CancelledError:
-        logger.info("MCP SSE server shutdown requested (CancelledError)")
+    await app.serve(host, port)
 
 
 def resolve_public_url(
@@ -243,198 +217,201 @@ def resolve_public_url(
     return advertised
 
 
-def _prm_scopes(
-    authorization_servers: list[str] | None,
-    scopes_supported: "list[str] | tuple[str, ...] | None",
-) -> list[str] | None:
-    """Return the ``scopes_supported`` value for the PRM document.
+class _StandaloneStreamableApp(_PublicPathApp):
+    """Public-path streamable HTTP app with metadata and bearer auth."""
 
-    An external authorization server validates the scopes it issues, so its
-    resource metadata must not advertise a scope the server may reject.  With
-    an external issuer the field is therefore opt-in; without one the
-    historical ``["mcp"]`` value is kept.
-    """
-    if authorization_servers:
-        return list(scopes_supported) if scopes_supported else None
-    return list(scopes_supported) if scopes_supported else ["mcp"]
+    def __init__(
+        self,
+        internal: App,
+        path: str,
+        *,
+        tokens: tuple[str, ...],
+        principal_resolver: PrincipalResolver | None,
+        resource: str,
+        issuers: list[str],
+        scopes: list[str] | None,
+        metadata_path: str,
+        metadata_url: str,
+    ) -> None:
+        self._tokens = tokens
+        self._principal_resolver = principal_resolver
+        self._resource = resource
+        self._issuers = issuers
+        self._scopes = scopes
+        self._metadata_path = metadata_path
+        self._metadata_url = metadata_url
+        super().__init__(
+            internal,
+            path,
+            on_startup=internal._run_startup_hooks,
+            on_shutdown=internal._run_shutdown_hooks,
+        )
+
+    def _metadata_response(self, request: Request) -> Response | None:
+        """Answer protected-resource metadata when authentication is enabled."""
+        if request.path != self._metadata_path or not (
+            self._tokens or self._principal_resolver is not None
+        ):
+            return None
+        payload: dict[str, Any] = {
+            "resource": self._resource,
+            "authorization_servers": list(self._issuers),
+            "bearer_methods_supported": ["header"],
+        }
+        if self._scopes:
+            payload["scopes_supported"] = list(self._scopes)
+        return JSONResponse(payload, headers={"Cache-Control": "public, max-age=3600"})
+
+    def _mark_rejected_body(self, request: Request) -> None:
+        """Transfer an authentication-rejected upload to the connection drain."""
+        body_state = request._body_state
+        if body_state is None or body_state.loaded:
+            return
+        body_state.drain_attempted = True
+        body_state.streaming = True
+        state = getattr(request.state, "standalone_state", None)
+        if state is not None:
+            state["drain_after_response"] = True
+        declared = request.headers.get("content-length", "")
+        body_state.state.content_length = (
+            int(declared) if declared.isascii() and declared.isdigit() else None
+        )
+
+    async def _route_request(
+        self, request: Request, context: Any | None = None
+    ) -> HttpResponse:
+        metadata = self._metadata_response(request)
+        if metadata is not None:
+            return metadata
+        rejection = await authenticate_request(
+            request,
+            tokens=self._tokens,
+            principal_resolver=self._principal_resolver,
+            challenge=lambda: (
+                f'Bearer resource_metadata="{self._metadata_url}"'
+                if self._tokens or self._principal_resolver is not None
+                else "Bearer"
+            ),
+        )
+        if rejection is not None:
+            self._mark_rejected_body(request)
+            return rejection
+        return await super()._route_request(request, context)
+
+    async def _serve_one(
+        self,
+        method,
+        path,
+        raw_path,
+        qs,
+        headers,
+        body,
+        client_addr,
+        writer,
+        keep_alive,
+        reader=None,
+        **kwargs: Any,
+    ) -> bool:
+        """Drain an authentication-rejected upload after its response."""
+        state: dict[str, Any] = {}
+        token = _STANDALONE_STATE.set(state)
+        body_state = kwargs.get("body_state")
+        try:
+            return await super()._serve_one(
+                method,
+                path,
+                raw_path,
+                qs,
+                headers,
+                body,
+                client_addr,
+                writer,
+                keep_alive,
+                reader,
+                **kwargs,
+            )
+        finally:
+            _STANDALONE_STATE.reset(token)
+            if (
+                reader is not None
+                and body_state is not None
+                and state.get("drain_after_response")
+            ):
+                await _drain_unread_body(
+                    reader, headers, body_state.state, body_state.max_body_size
+                )
+
+
+def _build_standalone_streamable_app(
+    server: Any,
+    *,
+    path: str,
+    tokens: tuple[str, ...],
+    principal_resolver: PrincipalResolver | None,
+    resource: str,
+    issuers: list[str],
+    scopes: list[str] | None,
+) -> _StandaloneStreamableApp:
+    """Build the internal transport and its public-path wrapper."""
+    metadata_path = "/.well-known/oauth-protected-resource" + path
+    parsed_resource = urlparse(resource)
+    metadata_url = f"{parsed_resource.scheme}://{parsed_resource.netloc}{metadata_path}"
+    internal = App(max_body_size=64 * 1024 * 1024)
+    transport = server.create_streamable_http_transport(json_response=False)
+    transport.register(internal)
+    handlers = _make_http_exception_handlers()
+    for status, handler in handlers.items():
+        internal.errorhandler(status)(handler)
+    app = _StandaloneStreamableApp(
+        internal,
+        path,
+        tokens=tokens,
+        principal_resolver=principal_resolver,
+        resource=resource,
+        issuers=issuers,
+        scopes=scopes,
+        metadata_path=metadata_path,
+        metadata_url=metadata_url,
+    )
+    for status, handler in handlers.items():
+        app.errorhandler(status)(handler)
+    return app
 
 
 async def run_streamable_http(
-    server: "Server",
+    server: Any,
     host: str = "127.0.0.1",
     port: int = 8000,
     path: str = "/mcp",
     valid_tokens: set[str] | None = None,
     server_url: str | None = None,
-    principal_resolver: "PrincipalResolver | None" = None,
+    principal_resolver: PrincipalResolver | None = None,
     authorization_servers: list[str] | None = None,
-    scopes_supported: "list[str] | tuple[str, ...] | None" = None,
+    scopes_supported: list[str] | tuple[str, ...] | None = None,
 ) -> None:
-    """Run an MCP server over streamable HTTP transport.
-
-    This is the recommended HTTP transport for production use,
-    supporting bidirectional streaming over HTTP.
-
-    When ``valid_tokens`` is provided, the server enables Bearer token
-    authentication using the MCP SDK's auth infrastructure.  Clients
-    must include ``Authorization: Bearer <token>`` in every request.
-    The server publishes RFC 9728 Protected Resource Metadata at
-    ``/.well-known/oauth-protected-resource<path>`` so that
-    MCP clients (including Claude Code) can discover the auth
-    requirements.
-
-    Args:
-        server: The MCP Server instance to run.
-        host: Host address to bind to.
-        port: Port number to bind to.
-        path: URL path for the MCP endpoint.
-        valid_tokens: Optional set of accepted Bearer tokens.
-            When ``None``, authentication is disabled.
-        server_url: Public URL of this server (e.g.
-            ``https://example.com/mcp``).  Required when
-            ``valid_tokens`` is set so that Protected Resource
-            Metadata can be generated.  Defaults to
-            ``http://{host}:{port}{path}``.
-        principal_resolver: Optional API key resolver.  When set, key
-            verification comes from the SQLite store and its namespace
-            scopes are enforced by the handlers, so revocation and expiry
-            apply on the next request.  Static ``valid_tokens`` keep full,
-            unscoped access.  When both are ``None``, authentication is
-            disabled.
-        authorization_servers: Issuers to advertise in the protected-resource
-            metadata.  When ``None``, the server advertises its own origin
-            (the pre-OAuth behaviour).
-        scopes_supported: Scopes to advertise in the protected-resource
-            metadata.  With an external issuer, ``None`` or an empty list
-            omits the field; without one, the default stays ``["mcp"]``.
-    """
-    try:
-        import uvicorn
-        from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-        from starlette.applications import Starlette
-        from starlette.routing import Route
-        from starlette.types import Receive, Scope, Send
-    except ImportError as e:
-        raise ImportError(
-            "MCP SDK and Starlette are required for streamable HTTP transport. "
-            "Install with: pip install toolregistry-server[mcp] starlette uvicorn"
-        ) from e
-
-    logger.info(
-        f"Starting MCP server with streamable HTTP transport on {host}:{port}{path}"
+    """Run native streamable HTTP with bearer auth and RFC 9728 metadata."""
+    tokens = tuple(valid_tokens or ())
+    resource = resolve_public_url(server_url, host, port, path)
+    issuers = authorization_servers or [resource.rsplit(path, 1)[0] or resource]
+    scopes = _prm_scopes(authorization_servers, scopes_supported)
+    app = _build_standalone_streamable_app(
+        server,
+        path=path,
+        tokens=tokens,
+        principal_resolver=principal_resolver,
+        resource=resource,
+        issuers=issuers,
+        scopes=scopes,
     )
+    await app.serve(host, port)
 
-    # Create session manager
-    session_manager = StreamableHTTPSessionManager(
-        app=server,
-        json_response=False,
-        stateless=False,
-    )
 
-    # Create ASGI application class for StreamableHTTP
-    # This is necessary because Starlette Route treats ASGI apps differently
-    # from regular endpoint functions - ASGI apps receive all HTTP methods
-    class StreamableHTTPASGIApp:
-        """ASGI application wrapper for StreamableHTTP session manager."""
-
-        def __init__(self, manager: StreamableHTTPSessionManager):
-            self.manager = manager
-
-        async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-            await self.manager.handle_request(scope, receive, send)
-
-    streamable_http_app = StreamableHTTPASGIApp(session_manager)
-
-    # Build routes and middleware
-    routes: list[Route] = []
-    middleware: list = []
-
-    if valid_tokens or principal_resolver is not None:
-        from mcp.server.auth.middleware.bearer_auth import (
-            BearerAuthBackend,
-            RequireAuthMiddleware,
-        )
-        from mcp.server.auth.routes import (
-            build_resource_metadata_url,
-            create_protected_resource_routes,
-        )
-        from pydantic import AnyHttpUrl
-        from starlette.middleware import Middleware
-        from starlette.middleware.authentication import AuthenticationMiddleware
-
-        if principal_resolver is not None:
-            from .token_verifier import ScopedTokenVerifier
-
-            token_verifier = ScopedTokenVerifier(principal_resolver)
-        else:
-            from .token_verifier import StaticTokenVerifier
-
-            token_verifier = StaticTokenVerifier(valid_tokens or set())
-
-        # Resolve the public server URL
-        resolved_url = resolve_public_url(server_url, host, port, path)
-        resource_url = AnyHttpUrl(resolved_url)
-
-        if authorization_servers:
-            issuers = [AnyHttpUrl(issuer) for issuer in authorization_servers]
-        else:
-            # No external authorization server is configured; the metadata
-            # still needs a value, so it points at this server's origin.
-            issuers = [AnyHttpUrl(resolved_url.rsplit(path, 1)[0] or resolved_url)]
-
-        resource_metadata_url = build_resource_metadata_url(resource_url)
-
-        # Starlette middleware: extract Bearer token from every request
-        middleware = [
-            Middleware(
-                AuthenticationMiddleware,
-                backend=BearerAuthBackend(token_verifier),
-            ),
-        ]
-
-        # Wrap the MCP endpoint with RequireAuthMiddleware
-        routes.append(
-            Route(
-                path,
-                endpoint=RequireAuthMiddleware(
-                    streamable_http_app, ["mcp"], resource_metadata_url
-                ),
-            )
-        )
-
-        # Publish Protected Resource Metadata (RFC 9728)
-        routes.extend(
-            create_protected_resource_routes(
-                resource_url=resource_url,
-                authorization_servers=issuers,
-                scopes_supported=_prm_scopes(authorization_servers, scopes_supported),
-            )
-        )
-
-        if principal_resolver is not None:
-            logger.info("Bearer authentication enabled with API keys from the store")
-        else:
-            logger.info(
-                f"Bearer token authentication enabled ({len(valid_tokens or ())} token(s))"
-            )
-    else:
-        routes.append(Route(path, endpoint=streamable_http_app))
-
-    # Create Starlette app with lifespan
-    app = Starlette(
-        routes=routes,
-        middleware=middleware,
-        lifespan=lambda app: session_manager.run(),
-        exception_handlers=_make_http_exception_handlers(),
-    )
-
-    # Run with uvicorn
-    config = uvicorn.Config(app, host=host, port=port, log_level="info")
-    uvicorn_server = uvicorn.Server(config)
-
-    try:
-        await uvicorn_server.serve()
-    except KeyboardInterrupt:
-        logger.info("MCP streamable HTTP server shutdown requested (KeyboardInterrupt)")
-    except asyncio.CancelledError:
-        logger.info("MCP streamable HTTP server shutdown requested (CancelledError)")
+__all__ = [
+    "run_stdio",
+    "build_sse_app",
+    "run_sse",
+    "run_streamable_http",
+    "resolve_public_url",
+    "_prm_scopes",
+    "_make_http_exception_handlers",
+]

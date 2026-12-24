@@ -737,7 +737,7 @@ class TestApplyConfigMultiSource:
 def _tagged_registry(tags, name: str = "fs_tool"):
     """Return a registry holding one tool carrying *tags*."""
     from toolregistry import ToolRegistry
-    from toolregistry.tool import Tool, ToolMetadata
+    from toolregistry.tools.tool import Tool, ToolMetadata
 
     def fs_tool() -> str:
         """Read a file from disk."""
@@ -768,7 +768,7 @@ class TestProfileDisableReason:
     """The disable reason is client-visible, so it must stay neutral (#84)."""
 
     def test_builtin_profile_reason_does_not_name_the_profile(self):
-        from toolregistry.tool import ToolTag
+        from toolregistry.tools.tool import ToolTag
 
         from toolregistry_server.registry_builder import (
             PROFILE_DISABLE_REASON,
@@ -784,7 +784,7 @@ class TestProfileDisableReason:
         assert "profile" not in reason.lower()
 
     def test_config_profile_reason_does_not_name_the_profile(self):
-        from toolregistry.tool import ToolTag
+        from toolregistry.tools.tool import ToolTag
 
         from toolregistry_server.registry_builder import (
             PROFILE_DISABLE_REASON,
@@ -800,7 +800,7 @@ class TestProfileDisableReason:
         assert "edge" not in reason
 
     def test_config_profile_force_disable_reason_is_neutral(self):
-        from toolregistry.tool import ToolTag
+        from toolregistry.tools.tool import ToolTag
 
         from toolregistry_server.registry_builder import (
             PROFILE_DISABLE_REASON,
@@ -815,12 +815,9 @@ class TestProfileDisableReason:
 
     def test_mcp_client_error_does_not_leak_the_profile(self):
         """The message an MCP client sees stays free of the profile name."""
-        from toolregistry.tool import ToolTag
-
-        pytest.importorskip("mcp")
+        from toolregistry.tools.tool import ToolTag
 
         from toolregistry_server.adapters.mcp import route_table_to_mcp_server
-        from toolregistry_server.adapters.mcp._compat import create_test_client
         from toolregistry_server.registry_builder import apply_profile
         from toolregistry_server.route_table import RouteTable
 
@@ -829,24 +826,30 @@ class TestProfileDisableReason:
         server = route_table_to_mcp_server(RouteTable(registry))
 
         async def _call():
-            async with create_test_client(server) as client:
-                return await client.call_tool("fs_tool", {})
+            try:
+                return await server.handle_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": "fs_tool", "arguments": {}},
+                    },
+                    protocol_version="2025-11-25",
+                    session_id="profile-test",
+                )
+            finally:
+                await server.aclose()
 
-        # A disabled tool is a protocol error, so the client raises.  Which
-        # exception arrives depends on the SDK: v1 propagates ``McpError``
-        # directly, v2 runs the session in an anyio task group and the error
-        # comes back wrapped in an ``ExceptionGroup``.  Either way the text
-        # the caller sees is what must stay free of the profile name.
-        with pytest.raises(Exception) as exc_info:
-            asyncio.run(_call())
-
-        message = _error_text(exc_info.value)
+        # Native dispatch returns the protocol error to the client. Its text,
+        # not an SDK transport exception, is the behavior under test.
+        response = asyncio.run(_call())
+        message = response["error"]["message"]
         assert "remote" not in message
         assert "disabled" in message.lower()
 
     def test_profile_disabled_tool_is_not_discoverable(self):
         """A tool the profile disables must not be discoverable (#84)."""
-        from toolregistry.tool import ToolTag
+        from toolregistry.tools.tool import ToolTag
 
         from toolregistry_server.registry_builder import apply_profile
 

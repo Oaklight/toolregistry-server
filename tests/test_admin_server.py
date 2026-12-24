@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 from toolregistry import Tool, ToolRegistry
 from toolregistry.permissions import PermissionPolicy, PermissionResult, PermissionRule
-from toolregistry.tool import ToolTag
+from toolregistry.tools.tool import ToolTag
 
 from toolregistry_server.admin import AdminInfo, AdminServer, RequestMetrics, TokenAuth
 
