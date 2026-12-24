@@ -4,9 +4,9 @@ import json
 
 import pytest
 from toolregistry import ToolRegistry
-from toolregistry_server.adapters.mcp.native_server import create_native_mcp_server
 
 from toolregistry_server import RouteTable
+from toolregistry_server.adapters.mcp.native_server import create_native_mcp_server
 from toolregistry_server.gateway import GatewayAdapter
 from toolregistry_server.gateway.persistence import (
     load_frontend_settings,

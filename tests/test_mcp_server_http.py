@@ -196,12 +196,12 @@ class TestBuildSseApp:
 
     def test_native_routes_are_mounted_at_the_root(self):
         from toolregistry import ToolRegistry
-        from toolregistry_server.adapters.mcp.native_server import (
-            create_native_mcp_server,
-        )
 
         from tests.native_test_client import create_native_test_client  # noqa: F401
         from toolregistry_server import RouteTable
+        from toolregistry_server.adapters.mcp.native_server import (
+            create_native_mcp_server,
+        )
         from toolregistry_server.adapters.mcp.server import build_sse_app
 
         registry = ToolRegistry()
