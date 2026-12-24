@@ -316,8 +316,8 @@ class TestMcp:
     async def test_a_busy_client_is_recorded(self, monkeypatch):
         from contextlib import asynccontextmanager
 
+        from tests.native_test_client import McpErrorClass
         from toolregistry_server.adapters.mcp import route_table_to_mcp_server
-        from toolregistry_server.adapters.mcp._compat import McpErrorClass
         from toolregistry_server.isolation import ClientBusyTimeout
 
         table = _table()

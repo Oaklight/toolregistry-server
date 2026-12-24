@@ -74,17 +74,37 @@ jobs:
           python -m pip install --upgrade pip
           pip install --prefer-binary -e ".[all,dev]"
 
+      # The server runtime does not use the official MCP SDK, so the main
+      # matrix must run (and pass) without it.  Interoperability with the SDK
+      # is covered by the dedicated `test-sdk-interop` job below.
+      - name: Assert the MCP SDK is not installed
+        run: |
+          python - <<'PY'
+          import importlib.util
+          import sys
+
+          if importlib.util.find_spec("mcp") is not None:
+              sys.exit("the official `mcp` package must not be installed in this job")
+          print("mcp not installed")
+          PY
+
       - name: Run tests
         run: pytest tests/ -v --tb=short
 
-  # The MCP adapter has two field-naming branches: camelCase on SDK v1 and
-  # snake_case on v2. The normal matrix resolves the latest SDK, so whichever
-  # branch is not current would ship untested. Pin one leg to v1.
-  test-mcp-v1:
+  # The only job that installs the official MCP SDK.  The server runtime does
+  # not depend on it; this job proves a real SDK client interoperates with the
+  # native server over stdio and streamable HTTP, and covers the SDK-backed
+  # stdio hub shim.  Two legs: the oldest SDK major the `mcp-sdk` extra allows
+  # and the newest.
+  test-sdk-interop:
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: ["mcp>=1.22,<2", "mcp>=2,<3"]
     steps:
       - uses: actions/checkout@v6
 
@@ -93,20 +113,20 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install dependencies with MCP SDK v1
+      - name: Install dependencies with the MCP SDK
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[all,dev]"
-          # Lowest v1 the package declares support for (#95): below 1.22 the
-          # SDK imports a pydantic internal that current pydantic removed.
-          pip install "mcp>=1.22,<2"
+          # Lowest SDK the `mcp-sdk` extra declares (#95): below 1.22 the SDK
+          # imports a pydantic internal that current pydantic removed.
+          pip install "${{ matrix.sdk }}"
           python -c "import importlib.metadata as m; print('mcp', m.version('mcp'))"
 
-      - name: Run MCP adapter tests
+      - name: Run SDK interoperability tests
         # A hang under this SDK leg must fail fast and name the last test.
         run: >-
-          timeout 300 python -m pytest tests/test_mcp_adapter.py
-          tests/test_mcp_session.py tests/test_hub_shim.py -v
+          timeout 300 python -m pytest tests/interop
+          tests/test_hub_shim.py tests/test_oauth_upstream_wiring.py -v
 
   # Forward-compatibility canary: run the OpenAPI suites against core's
   # master branch, which is ahead of the released floor pinned in

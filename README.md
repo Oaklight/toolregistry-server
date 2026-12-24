@@ -51,8 +51,14 @@ pip install toolregistry-server
 # The compatibility extra installs no additional packages:
 pip install toolregistry-server[gateway]
 
-# With MCP support
+# MCP server: native, no extra package needed
+pip install toolregistry-server
+# The compatibility extra installs no additional packages:
 pip install toolregistry-server[mcp]
+
+# Official MCP Python SDK, only for interoperability checks or the SDK-based
+# stdio hub shim (explicit opt-in)
+pip install toolregistry-server[mcp-sdk]
 
 # With bounded execution of spec-supplied regexes (optional)
 pip install toolregistry-server[regex]
@@ -61,11 +67,11 @@ pip install toolregistry-server[regex]
 pip install toolregistry-server[all]
 ```
 
-The base dependency is `toolregistry>=0.22.0,<1.0.0`. The `openapi` and
-`gateway` extras are empty compatibility extras. `all` includes only the
-`mcp` extra, which installs the official `mcp>=1.22,<3` package for separate
-client and hub compatibility paths; the native gateway server does not require
-it. The `regex` extra is not part of `all`. Without it, spec-supplied
+The base dependency is `toolregistry>=0.22.0,<1.0.0`. The `openapi`,
+`gateway` and `mcp` extras are empty compatibility extras, and `all` installs
+no third-party package: the MCP server runs on the vendored native
+implementation. The `mcp-sdk` extra installs the official `mcp>=1.22,<3`
+package and is never pulled in by another extra. The `regex` extra is not part of `all`. Without it, spec-supplied
 `pattern` / `patternProperties` are not executed during request validation;
 with it, every match is bounded (50 ms per match, 250 ms per request by
 default) and a timeout answers `500`. See the OpenAPI guide.

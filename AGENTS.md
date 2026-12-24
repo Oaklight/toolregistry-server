@@ -28,7 +28,7 @@ endpoints. Both adapters read live state from the route table (no drift).
 | `session.py` | Per-request/session state, `SessionContext`, `SessionManager` |
 | `openapi/adapter.py` | JSON Schema → Pydantic conversion, FastAPI router generation |
 | `openapi/middleware.py` | ETag-based HTTP caching (304 Not Modified) |
-| `mcp/adapter.py` | MCP handler registration, session injection |
+| `mcp/native_server.py` | Native MCP server (vendored `mcp_server`): handler registration, session injection |
 | `mcp/server.py` | Transport runners (stdio, SSE, streamable-http) |
 | `auth/` | Bearer token authentication (FastAPI dependency factory) |
 | `cli/` | CLI entry point with `openapi` / `mcp` subcommands |

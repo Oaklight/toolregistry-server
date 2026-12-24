@@ -25,9 +25,9 @@ from typing import Any
 import pytest
 from toolregistry import ToolRegistry
 
+from tests.native_test_client import get_field
 from toolregistry_server import RouteTable
 from toolregistry_server.adapters.mcp import route_table_to_mcp_server
-from toolregistry_server.adapters.mcp._compat import get_field
 from toolregistry_server.adapters.mcp.native_server import MCPError
 from toolregistry_server.adapters.openapi.server_app import create_httpserver_app
 from toolregistry_server.keystore import ApiKeyStore, PrincipalResolver, ScopeSpec
@@ -625,31 +625,26 @@ async def test_mcp_operator_keeps_the_proxy_tools(
 
 
 @pytest.mark.asyncio
-async def test_scoped_token_verifier_tracks_the_store(store, resolver):
-    from toolregistry_server.adapters.mcp.token_verifier import ScopedTokenVerifier
-
+async def test_native_auth_resolver_tracks_the_store(store, resolver):
+    """The native transport authenticates through ``resolver.resolve``."""
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    verifier = ScopedTokenVerifier(resolver)
 
-    accepted = await verifier.verify_token(created.secret)
+    accepted = await asyncio.to_thread(resolver.resolve, created.secret)
     assert accepted is not None
-    assert "mcp" in accepted.scopes
-    assert accepted.client_id == created.record.id
-    assert await verifier.verify_token("trk_unknown") is None
+    assert accepted.key_id == created.record.id
+    assert await asyncio.to_thread(resolver.resolve, "trk_unknown") is None
 
     store.revoke(created.record.id)
 
-    assert await verifier.verify_token(created.secret) is None
+    assert await asyncio.to_thread(resolver.resolve, created.secret) is None
 
 
 @pytest.mark.asyncio
-async def test_scoped_token_verifier_accepts_static_operator_tokens(resolver):
-    from toolregistry_server.adapters.mcp.token_verifier import ScopedTokenVerifier
-
-    accepted = await ScopedTokenVerifier(resolver).verify_token("operator-token")
+async def test_native_auth_resolver_accepts_static_operator_tokens(resolver):
+    accepted = await asyncio.to_thread(resolver.resolve, "operator-token")
 
     assert accepted is not None
-    assert accepted.client_id == "operator"
+    assert accepted.unrestricted is True
 
 
 # ---------------------------------------------------------------------------

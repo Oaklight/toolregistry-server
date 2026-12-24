@@ -1,8 +1,12 @@
-"""MCP SDK v1/v2 compatibility layer.
+"""MCP SDK v1/v2 compatibility layer, retained for ``gateway/shim.py`` only.
 
-Abstracts the breaking changes between mcp v1.x and v2.x so that the
-adapter and test code works with either version.  When we eventually
-implement our own MCP SDK, only this file needs a new backend.
+The native MCP server (``native_server.py``) does not use this module and
+the runtime server path no longer imports the official ``mcp`` SDK.  The
+stdio hub shim still builds its proxy server on the SDK, so this file stays
+until the shim is rewritten on the native transport.
+
+TODO(mcp-sdk-removal): delete this module once ``gateway/shim.py`` no longer
+imports it.  Importing it requires the optional ``mcp-sdk`` extra.
 """
 
 from __future__ import annotations
@@ -39,12 +43,6 @@ def _detect_mcp_version() -> int:
 
 
 MCP_VERSION: int = _detect_mcp_version()
-
-# MCP specification revision this adapter is written against.  The
-# ``mcp-upstream-drift`` workflow compares it with the latest release of
-# modelcontextprotocol/modelcontextprotocol and opens an issue when the
-# protocol moves ahead of us.
-MCP_SPEC_VERSION = "2026-07-28"
 
 # ---------------------------------------------------------------------------
 # Error abstraction
@@ -151,8 +149,6 @@ _v2_request_ctx: contextvars.ContextVar[Any] = contextvars.ContextVar(
 )
 
 
-_STDIO_SESSION_KEY = "stdio-singleton"
-
 # The v1 pre-dispatch hook resolves the route to turn protocol errors into
 # JSON-RPC errors.  Carrying that result to the handler keeps a call to a
 # single resolution: with two lookups, a disable landing between them made
@@ -242,46 +238,6 @@ def get_prevalidated_route() -> Any | None:
     resolve the route itself (SDK v2, or a server built without the hook).
     """
     return _prevalidated_route.get()
-
-
-def get_mcp_session_info() -> tuple[Any, Any | None, Any] | None:
-    """Return ``(mcp_session, request, session_key)`` for the current request.
-
-    Works transparently with both v1 and v2.  The *session_key* is a
-    hashable value suitable for deduplicating session contexts:
-
-    - v1: ``id(session)`` (the same ``ServerSession`` object is reused)
-    - v2 with HTTP request: ``mcp-session-id`` header value
-    - v2 without request (stdio/direct): a module-level constant
-      (single logical session)
-
-    Returns:
-        A 3-tuple or ``None`` when called outside an MCP request context.
-    """
-    if MCP_VERSION >= 2:
-        ctx = _v2_request_ctx.get(None)
-        if ctx is None:
-            return None
-        session = ctx.session
-        request = getattr(ctx, "request", None)
-        if request is not None:
-            headers = getattr(request, "headers", {})
-            session_key = headers.get("mcp-session-id", id(session))
-        else:
-            session_key = _STDIO_SESSION_KEY
-        return session, request, session_key
-    else:
-        try:
-            # Internal API — no public accessor for v1 request context exists.
-            from mcp.server.lowlevel.server import request_ctx
-        except ImportError:
-            return None
-        mcp_ctx = request_ctx.get(None)
-        if mcp_ctx is None:
-            return None
-        session = mcp_ctx.session
-        request = getattr(mcp_ctx, "request", None)
-        return session, request, id(session)
 
 
 # ---------------------------------------------------------------------------
@@ -505,79 +461,8 @@ def _create_server_v2(
 # ---------------------------------------------------------------------------
 
 
-_ANNOTATION_NAMES: dict[str, str] = {
-    "read_only_hint": "readOnlyHint",
-    "destructive_hint": "destructiveHint",
-    "idempotent_hint": "idempotentHint",
-    "open_world_hint": "openWorldHint",
-}
-
-
-def make_tool_annotations(hints: dict[str, bool]) -> Any:
-    """Build MCP tool annotations from resolved execution hints.
-
-    Args:
-        hints: Map of snake_case ``ToolMetadata`` field names to resolved
-            values, as returned by ``Tool.execution_hints``.  Unset hints
-            are absent from the mapping and stay absent here, so a host
-            sees "unset" rather than a fabricated default.
-
-    Returns:
-        A ``ToolAnnotations`` instance, or ``None`` when no hint is set.
-        ``None`` keeps the tool definition at the minimal
-        ``{name, description, inputSchema}`` shape it had before.
-    """
-    values = {
-        core_name: hints[core_name]
-        for core_name in _ANNOTATION_NAMES
-        if hints.get(core_name) is not None
-    }
-    if not values:
-        return None
-
-    from mcp.types import ToolAnnotations
-
-    if MCP_VERSION >= 2:
-        # v2 renamed the fields to snake_case (serialized with camelCase
-        # aliases).
-        return ToolAnnotations(**values)
-    return ToolAnnotations(
-        **{_ANNOTATION_NAMES[name]: value for name, value in values.items()}
-    )
-
-
-def make_mcp_tool(
-    name: str,
-    description: str,
-    schema: dict,
-    output_schema: dict | None = None,
-    title: str | None = None,
-    annotations: Any | None = None,
-) -> Any:
-    """Create an MCP Tool with the correct field names for the SDK version."""
-    from mcp.types import Tool
-
-    if MCP_VERSION >= 2:
-        kwargs: dict[str, Any] = {"input_schema": schema}
-        if output_schema is not None:
-            kwargs["output_schema"] = output_schema
-    else:
-        kwargs = {"inputSchema": schema}
-        if output_schema is not None:
-            kwargs["outputSchema"] = output_schema
-    if title is not None:
-        kwargs["title"] = title
-    if annotations is not None:
-        kwargs["annotations"] = annotations
-    return Tool(name=name, description=description, **kwargs)
-
-
 def supports_list_tools_cache() -> bool:
-    """Return True when the SDK's ``ListToolsResult`` supports cache hints.
-
-    ``ttlMs`` / ``cacheScope`` were introduced by MCP spec 2026-07-28 and are
-    only present on SDK v2.
-    """
+    """Whether the installed SDK models ``ttl_ms`` on ``ListToolsResult``."""
     try:
         from mcp.types import ListToolsResult
     except ImportError:
@@ -757,36 +642,10 @@ def supports_subscriptions() -> bool:
     return "on_subscriptions_listen" in params
 
 
-def make_subscription_bus() -> Any | None:
-    """Create the in-process bus for ``subscriptions/listen``, if supported.
-
-    Returns:
-        An ``InMemorySubscriptionBus``, or ``None`` when the installed SDK
-        predates the listen handler.
-    """
-    if not supports_subscriptions():
-        return None
-    from mcp.server.subscriptions import InMemorySubscriptionBus
-
-    return InMemorySubscriptionBus()
-
-
-async def publish_tools_changed(bus: Any) -> None:
-    """Publish a tools list-changed event to every open listen stream.
-
-    Args:
-        bus: The ``SubscriptionBus`` created by :func:`make_subscription_bus`.
-    """
-    from mcp.server.subscriptions import ToolsListChanged
-
-    await bus.publish(ToolsListChanged())
-
-
 __all__ = [
     "MCP_VERSION",
     "McpErrorClass",
     "make_mcp_error",
-    "get_mcp_session_info",
     "create_mcp_server",
     "supports_list_tools_cache",
     "tools_changed_notification_options",
@@ -795,8 +654,6 @@ __all__ = [
     "trackable_session",
     "track_session",
     "supports_subscriptions",
-    "make_subscription_bus",
-    "publish_tools_changed",
     "CompatProxy",
     "create_test_client",
 ]
