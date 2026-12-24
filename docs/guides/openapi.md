@@ -229,6 +229,8 @@ OpenAPIAdapter(route_table, max_body_size=4 * 1024 * 1024)
 
 The value must be a positive integer: the CLI rejects zero or a negative value at parse time, and `OpenAPIAdapter` raises `ValueError`. A body over the limit returns HTTP `413` with a JSON `{"detail": "Request body too large"}` envelope on both serving paths.
 
+For a parseable declared `Content-Length`, the server drains the declared remainder after the rejection, up to a two-second total timeout, so the client can finish its upload and read the `413`. Chunked rejections drain complete HTTP frames through the trailers, subject to the same timeout and the chunked byte budget. A declaration with more than 4300 significant decimal digits exceeds Python's integer-conversion limit. The server rejects it immediately without converting the value or draining an unknown remainder; a reset during a follow-up upload is possible at this boundary.
+
 ## Spec-supplied regexes
 
 Proxied OpenAPI tools publish `pattern` and `patternProperties` from the

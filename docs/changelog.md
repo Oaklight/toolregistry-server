@@ -22,6 +22,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Logs filters in the built-in tab**: `GET /api/logs` and `/api/logs/stats` accept `outcome`, `key_id`, `key_label`, `since` and `until`, and entries carry a `principal`. The Logs tab shows a Principal column and says so when execution logging is not enabled.
 - **Gateway panel styling**: the extension pages use the panel's design tokens, grouped three-column forms with 36px controls and compact in-table buttons.
 
+### Fixed
+
+- **Rejected request-body draining**: parseable over-limit declared `Content-Length` uploads now drain the declared remainder under the existing two-second timeout instead of refusing bodies beyond a multiple of the configured cap. Chunked rejections drain through the complete frame and trailer boundary. Declarations beyond Python's integer-conversion limit are rejected immediately without conversion or draining; a follow-up upload may be reset at this documented residual boundary.
+
 ### Removed
 
 - **ASGI gateway dependencies and module**: the FastAPI/Starlette/Uvicorn gateway backend and `gateway/openapi_asgi.py` are removed. Existing `openapi` and `gateway` extras remain only so installations that name them continue to work; they install no server packages.
