@@ -1,7 +1,8 @@
 """Tests for the MCP adapter that bridges RouteTable to MCP Server.
 
-Uses the MCP SDK's in-memory transport (create_test_client)
-for end-to-end testing of list_tools and call_tool handlers.
+Uses the native test client (``tests/native_test_client.py``) for end-to-end
+testing of list_tools and call_tool handlers.  The official SDK is exercised
+only by ``tests/interop/test_sdk_interop.py``.
 """
 
 import asyncio
@@ -11,18 +12,21 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from mcp.types import INVALID_PARAMS
 from toolregistry.tools.tool import Tool
 
+from tests.native_test_client import (
+    AudioContent,
+    EmbeddedResource,
+    ImageContent,
+    McpErrorClass,
+    ResourceLink,
+    TextContent,
+    get_field,
+)
 from tests.native_test_client import create_native_test_client as create_test_client
 from toolregistry_server import RouteEntry, RouteTable
 from toolregistry_server.adapters.mcp import route_table_to_mcp_server
-from toolregistry_server.adapters.mcp._compat import (
-    MCP_VERSION,
-    CompatProxy,
-    McpErrorClass,
-    get_field,
-)
+from toolregistry_server.adapters.mcp.native_server import INVALID_PARAMS
 
 # ---------------------------------------------------------------------------
 # Test helper functions
@@ -243,7 +247,9 @@ class TestServerInfo:
         self, route_table_with_tools: RouteTable
     ) -> None:
         """Serving discovery adds the call_deferred hint to initialize."""
-        from toolregistry_server.adapters.mcp.adapter import DEFAULT_INSTRUCTIONS
+        from toolregistry_server.adapters.mcp._native_helpers import (
+            DEFAULT_INSTRUCTIONS,
+        )
 
         route = route_table_with_tools.get_route("add")
         assert route is not None
@@ -296,7 +302,9 @@ class TestServerInfo:
 
     def test_instructions_present_for_an_enabled_discovery_stack(self) -> None:
         """The control case: both tools enabled ⇒ guidance is sent."""
-        from toolregistry_server.adapters.mcp.adapter import DEFAULT_INSTRUCTIONS
+        from toolregistry_server.adapters.mcp._native_helpers import (
+            DEFAULT_INSTRUCTIONS,
+        )
 
         server = route_table_to_mcp_server(self._discovery_route_table())
         assert server.instructions == DEFAULT_INSTRUCTIONS
@@ -906,7 +914,6 @@ class TestResultSerialization:
         self, mock_registry: MagicMock
     ) -> None:
         """A content block list with an image should return MCP ImageContent."""
-        from mcp.types import ImageContent
 
         def read_image() -> list:
             """Return a mock content block list with text and image."""
@@ -952,7 +959,6 @@ class TestResultSerialization:
         self, mock_registry: MagicMock
     ) -> None:
         """A content block list with only text blocks should return TextContent."""
-        from mcp.types import TextContent
 
         def text_blocks() -> list:
             """Return text-only content blocks."""
@@ -989,8 +995,6 @@ class TestResultSerialization:
     ) -> None:
         """Unknown content block types should degrade to JSON TextContent."""
         from unittest.mock import patch
-
-        from mcp.types import ImageContent, TextContent
 
         def mixed_blocks() -> list:
             """Return content blocks including a future unknown type."""
@@ -1589,7 +1593,6 @@ class TestListToolsCacheHints:
         self, route_table_with_tools: RouteTable
     ) -> None:
         """Cache hints should appear in list_tools response on supported SDKs."""
-        from toolregistry_server.adapters.mcp._compat import supports_list_tools_cache
 
         server = route_table_to_mcp_server(
             route_table_with_tools,
@@ -1599,17 +1602,15 @@ class TestListToolsCacheHints:
         async with create_test_client(server) as client:
             result = await client.list_tools()
             assert len(result.tools) > 0
-            if supports_list_tools_cache():
-                assert get_field(result, "ttl_ms", "ttlMs") == 60000
-                assert get_field(result, "cache_scope", "cacheScope") == "public"
+            assert get_field(result, "ttl_ms", "ttlMs") == 60000
+            assert get_field(result, "cache_scope", "cacheScope") == "public"
 
     @pytest.mark.asyncio
     async def test_default_cache_hints_allow_five_minutes(
         self, route_table_with_tools: RouteTable
     ) -> None:
         """listen streams can invalidate the cache, so the default is non-zero."""
-        from toolregistry_server.adapters.mcp._compat import supports_list_tools_cache
-        from toolregistry_server.adapters.mcp.adapter import (
+        from toolregistry_server.adapters.mcp._native_helpers import (
             DEFAULT_TOOLS_LIST_TTL_MS,
         )
 
@@ -1618,38 +1619,33 @@ class TestListToolsCacheHints:
         async with create_test_client(server) as client:
             result = await client.list_tools()
             assert len(result.tools) > 0
-            if supports_list_tools_cache():
-                assert get_field(result, "ttl_ms", "ttlMs") == 300_000
-                assert get_field(result, "cache_scope", "cacheScope") == "private"
+            assert get_field(result, "ttl_ms", "ttlMs") == 300_000
+            assert get_field(result, "cache_scope", "cacheScope") == "private"
 
     @pytest.mark.asyncio
     async def test_ttl_is_configurable(
         self, route_table_with_tools: RouteTable
     ) -> None:
         """An operator can opt into caching once invalidation is trusted."""
-        from toolregistry_server.adapters.mcp._compat import supports_list_tools_cache
 
         server = route_table_to_mcp_server(
             route_table_with_tools, list_tools_ttl_ms=120_000
         )
         async with create_test_client(server) as client:
             result = await client.list_tools()
-            if supports_list_tools_cache():
-                assert get_field(result, "ttl_ms", "ttlMs") == 120_000
-                assert get_field(result, "cache_scope", "cacheScope") == "private"
+            assert get_field(result, "ttl_ms", "ttlMs") == 120_000
+            assert get_field(result, "cache_scope", "cacheScope") == "private"
 
     @pytest.mark.asyncio
     async def test_zero_ttl_still_means_never_cache(
         self, route_table_with_tools: RouteTable
     ) -> None:
         """An explicit 0 is honoured rather than replaced by the default."""
-        from toolregistry_server.adapters.mcp._compat import supports_list_tools_cache
 
         server = route_table_to_mcp_server(route_table_with_tools, list_tools_ttl_ms=0)
         async with create_test_client(server) as client:
             result = await client.list_tools()
-            if supports_list_tools_cache():
-                assert get_field(result, "ttl_ms", "ttlMs") == 0
+            assert get_field(result, "ttl_ms", "ttlMs") == 0
 
 
 # ---------------------------------------------------------------------------
@@ -1969,7 +1965,6 @@ class TestExtendedContentTypes:
     @pytest.mark.asyncio
     async def test_audio_content_block(self, mock_registry: MagicMock) -> None:
         """Audio content blocks should become MCP AudioContent."""
-        from mcp.types import AudioContent
 
         def audio_tool() -> list:
             """Return an audio content block."""
@@ -2002,7 +1997,6 @@ class TestExtendedContentTypes:
     @pytest.mark.asyncio
     async def test_resource_link_content_block(self, mock_registry: MagicMock) -> None:
         """Resource link content blocks should become MCP ResourceLink."""
-        from mcp.types import ResourceLink
 
         def link_tool() -> list:
             """Return a resource link."""
@@ -2042,7 +2036,6 @@ class TestExtendedContentTypes:
         self, mock_registry: MagicMock
     ) -> None:
         """Embedded resource content blocks should become MCP EmbeddedResource."""
-        from mcp.types import EmbeddedResource
 
         def embed_tool() -> list:
             """Return an embedded resource."""
@@ -2276,78 +2269,6 @@ class TestCallDeferred:
 
 
 # ---------------------------------------------------------------------------
-# CompatProxy unit tests
-# ---------------------------------------------------------------------------
-
-
-class TestCompatProxy:
-    """Unit tests for CompatProxy snake/camelCase resolution."""
-
-    def test_snake_to_camel_fallback(self):
-        """Resolves snake_case when object only has camelCase."""
-
-        class FakeResult:
-            isError = False
-            inputSchema = {"type": "object"}
-
-        proxy = CompatProxy(FakeResult())
-        assert proxy.is_error is False
-        assert proxy.input_schema == {"type": "object"}
-
-    def test_camel_to_snake_fallback(self):
-        """Resolves camelCase when object only has snake_case."""
-
-        class FakeResult:
-            is_error = True
-            input_schema = {"type": "object"}
-
-        proxy = CompatProxy(FakeResult())
-        assert proxy.isError is True
-        assert proxy.inputSchema == {"type": "object"}
-
-    def test_direct_name_preferred(self):
-        """When both conventions exist, the requested name wins."""
-
-        class FakeResult:
-            is_error = "snake"
-            isError = "camel"
-
-        proxy = CompatProxy(FakeResult())
-        assert proxy.is_error == "snake"
-        assert proxy.isError == "camel"
-
-    def test_missing_attr_raises(self):
-        """Truly missing attributes raise AttributeError."""
-
-        class FakeResult:
-            pass
-
-        proxy = CompatProxy(FakeResult())
-        with pytest.raises(AttributeError):
-            _ = proxy.nonexistent_field
-
-    def test_iter_delegation(self):
-        """__iter__ delegates to the wrapped object."""
-        proxy = CompatProxy([1, 2, 3])
-        assert list(proxy) == [1, 2, 3]
-
-    def test_len_delegation(self):
-        """__len__ delegates to the wrapped object."""
-        proxy = CompatProxy([1, 2, 3])
-        assert len(proxy) == 3
-
-    def test_getitem_delegation(self):
-        """__getitem__ delegates to the wrapped object."""
-        proxy = CompatProxy(["a", "b", "c"])
-        assert proxy[1] == "b"
-
-    def test_bool_delegation(self):
-        """__bool__ delegates to the wrapped object."""
-        assert bool(CompatProxy([1]))
-        assert not bool(CompatProxy([]))
-
-
-# ---------------------------------------------------------------------------
 # 9. Tool annotations and title
 # ---------------------------------------------------------------------------
 
@@ -2476,22 +2397,20 @@ class TestToolAnnotations:
         assert plain.description == "Echo a value."
 
     def test_make_tool_annotations_returns_none_without_hints(self) -> None:
-        from toolregistry_server.adapters.mcp._compat import make_tool_annotations
+        from toolregistry_server.adapters.mcp.native_server import _tool_annotations
 
-        assert make_tool_annotations({}) is None
+        assert _tool_annotations({}) is None
 
 
 def test_annotation_serialization_uses_camel_case() -> None:
-    """Annotations serialize to the spec's camelCase keys on both SDKs.
+    """Annotations serialize to the spec's camelCase keys.
 
-    The Python field spelling differs between SDK generations, but the wire
-    format does not; a host only ever sees the serialized form. Asserting on
-    ``model_dump`` catches a mapping that builds a model with unrecognised
-    snake_case fields, which the v1 SDK silently accepts.
+    A host only ever sees the wire form, so the mapping is asserted on the
+    plain mapping the native server emits.
     """
-    from toolregistry_server.adapters.mcp._compat import make_tool_annotations
+    from toolregistry_server.adapters.mcp.native_server import _tool_annotations
 
-    annotations = make_tool_annotations(
+    dumped = _tool_annotations(
         {
             "read_only_hint": True,
             "destructive_hint": False,
@@ -2499,7 +2418,6 @@ def test_annotation_serialization_uses_camel_case() -> None:
             "open_world_hint": True,
         }
     )
-    dumped = annotations.model_dump(by_alias=True, exclude_none=True)
     assert dumped == {
         "readOnlyHint": True,
         "destructiveHint": False,
@@ -2514,66 +2432,7 @@ def test_annotation_serialization_uses_camel_case() -> None:
 
 
 class TestTrackableSession:
-    """v2 handlers see a per-request session; notifications need the connection."""
-
-    def test_prefers_the_connection(self):
-        from types import SimpleNamespace
-
-        from toolregistry_server.adapters.mcp._compat import trackable_session
-
-        connection = object()
-        ctx = SimpleNamespace(session=SimpleNamespace(_connection=connection))
-
-        assert trackable_session(ctx) is connection
-
-    def test_falls_back_to_the_session(self):
-        from types import SimpleNamespace
-
-        from toolregistry_server.adapters.mcp._compat import trackable_session
-
-        session = SimpleNamespace()
-        ctx = SimpleNamespace(session=session)
-
-        assert trackable_session(ctx) is session
-
-    def test_skips_a_connection_without_a_channel(self):
-        """A connection that cannot push is not tracked (#111)."""
-        from types import SimpleNamespace
-
-        from toolregistry_server.adapters.mcp._compat import trackable_session
-
-        connection = SimpleNamespace(has_standalone_channel=False)
-        ctx = SimpleNamespace(session=SimpleNamespace(_connection=connection))
-
-        assert trackable_session(ctx) is None
-
-    @pytest.mark.skipif(MCP_VERSION < 2, reason="modern era is SDK v2 only")
-    def test_skips_a_modern_connection_even_with_a_channel(self):
-        """Modern-era change notifications only ride listen streams (#110)."""
-        from types import SimpleNamespace
-
-        from toolregistry_server.adapters.mcp._compat import trackable_session
-
-        connection = SimpleNamespace(
-            has_standalone_channel=True, protocol_version="2026-07-28"
-        )
-        ctx = SimpleNamespace(session=SimpleNamespace(_connection=connection))
-
-        assert trackable_session(ctx) is None
-
-    @pytest.mark.skipif(MCP_VERSION < 2, reason="modern era is SDK v2 only")
-    def test_tracks_a_handshake_connection(self):
-        """Handshake-era clients still receive the notification (#107)."""
-        from types import SimpleNamespace
-
-        from toolregistry_server.adapters.mcp._compat import trackable_session
-
-        connection = SimpleNamespace(
-            has_standalone_channel=True, protocol_version="2025-11-25"
-        )
-        ctx = SimpleNamespace(session=SimpleNamespace(_connection=connection))
-
-        assert trackable_session(ctx) is connection
+    """Native transport sessions receive ``tools/list_changed`` (#107)."""
 
     @pytest.mark.asyncio
     async def test_native_handshake_tracks_the_transport_context(

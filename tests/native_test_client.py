@@ -4,12 +4,13 @@ Two transports are provided:
 
 * :func:`create_native_test_client` drives ``NativeMCPServer.handle_message``
   directly.  It is the fast replacement for the official SDK's in-memory
-  client and keeps the SDK result models used by existing assertions.
+  client and returns light result models with the same attribute names the SDK used.
 * :func:`native_mcp_http_client` performs a real streamable-HTTP initialize
   handshake against a running native server or gateway.  It is used where a
   test must prove session ownership, headers, or transport lifecycle.
 
-Neither helper needs the official MCP SDK server implementation.
+Neither helper needs the official MCP SDK; the SDK is exercised only by
+``tests/interop/test_sdk_interop.py``.
 """
 
 from __future__ import annotations
@@ -22,91 +23,205 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
-from mcp.types import (
-    AudioContent,
-    BlobResourceContents,
-    CallToolResult,
-    EmbeddedResource,
-    ImageContent,
-    ListToolsResult,
-    ResourceLink,
-    TextContent,
-    TextResourceContents,
-    Tool,
-)
 
-from toolregistry_server.adapters.mcp._compat import CompatProxy, make_mcp_error
+from toolregistry_server.adapters.mcp.native_server import MCPError
 
 _PROTOCOL_VERSION = "2025-06-18"
 
 
-def _text_content(text: str) -> TextContent:
-    return TextContent(type="text", text=text)
+_MISSING = object()
+
+
+def _snake_to_camel(name: str) -> str:
+    parts = name.split("_")
+    return parts[0] + "".join(p.capitalize() for p in parts[1:])
+
+
+def _camel_to_snake(name: str) -> str:
+    import re
+
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower()
+
+
+class _Model:
+    """A wire mapping with attribute access.
+
+    Keys keep the spec's camelCase spelling.  An attribute is looked up under
+    the requested name first, then under the opposite snake_case/camelCase
+    spelling.  A field the wire omitted reads as ``None``, like an unset
+    optional field on a typed model.
+    """
+
+    def __init__(self, **wire: Any) -> None:
+        object.__setattr__(self, "_wire", wire)
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        wire = object.__getattribute__(self, "_wire")
+        if name in wire:
+            return wire[name]
+        alt = _snake_to_camel(name) if "_" in name else _camel_to_snake(name)
+        if alt in wire:
+            return wire[alt]
+        return None
+
+    def model_dump(self, by_alias: bool = True, exclude_none: bool = True) -> Any:
+        """Return the wire mapping (the only spelling this model keeps)."""
+
+        def dump(value: Any) -> Any:
+            if isinstance(value, _Model):
+                return value.model_dump()
+            if isinstance(value, list):
+                return [dump(item) for item in value]
+            if isinstance(value, dict):
+                return {k: dump(v) for k, v in value.items()}
+            return value
+
+        return {
+            key: dump(value)
+            for key, value in self._wire.items()
+            if value is not None or not exclude_none
+        }
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _Model):
+            return self.model_dump() == other.model_dump()
+        return NotImplemented
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({self._wire!r})"
+
+
+class TextContent(_Model):
+    """A ``text`` content block."""
+
+
+class ImageContent(_Model):
+    """An ``image`` content block."""
+
+
+class AudioContent(_Model):
+    """An ``audio`` content block."""
+
+
+class ResourceLink(_Model):
+    """A ``resource_link`` content block."""
+
+
+class EmbeddedResource(_Model):
+    """A ``resource`` content block."""
+
+
+class ResourceContents(_Model):
+    """The ``resource`` payload of an embedded resource."""
+
+
+class ToolAnnotations(_Model):
+    """Tool behaviour hints."""
+
+
+class Tool(_Model):
+    """A tool definition from ``tools/list``."""
+
+
+class CallToolResult(_Model):
+    """A ``tools/call`` result."""
+
+
+class ListToolsResult(_Model):
+    """A ``tools/list`` result."""
+
+
+_CONTENT_TYPES = {
+    "text": TextContent,
+    "image": ImageContent,
+    "audio": AudioContent,
+    "resource_link": ResourceLink,
+}
 
 
 def _content(item: Any) -> Any:
     if not isinstance(item, dict):
         return item
     kind = item.get("type")
-    if kind == "text":
-        return _text_content(item.get("text", ""))
-    if kind == "image":
-        return ImageContent(
-            type="image",
-            data=item.get("data", ""),
-            mimeType=item.get("mimeType", ""),
-        )
-    if kind == "audio":
-        return AudioContent(
-            type="audio",
-            data=item.get("data", ""),
-            mimeType=item.get("mimeType", ""),
-        )
-    if kind == "resource_link":
-        return ResourceLink(
-            type="resource_link",
-            uri=item.get("uri", ""),
-            name=item.get("name", ""),
-            mimeType=item.get("mimeType"),
-        )
     if kind == "resource":
-        resource = item.get("resource") or {}
-        if "text" in resource:
-            resource = TextResourceContents(
-                uri=resource.get("uri", ""),
-                text=resource.get("text", ""),
-                mimeType=resource.get("mimeType"),
-            )
-        elif "blob" in resource:
-            resource = BlobResourceContents(
-                uri=resource.get("uri", ""),
-                blob=resource.get("blob", ""),
-                mimeType=resource.get("mimeType"),
-            )
-        return EmbeddedResource(type="resource", resource=resource)
-    return item
+        wire = dict(item)
+        wire["resource"] = ResourceContents(**(item.get("resource") or {}))
+        return EmbeddedResource(**wire)
+    model = _CONTENT_TYPES.get(kind)
+    return model(**item) if model is not None else item
 
 
 def _tool(item: dict[str, Any]) -> Any:
-    kwargs: dict[str, Any] = {
-        "name": item.get("name", ""),
-        "description": item.get("description"),
-        "inputSchema": item.get("inputSchema", {}),
-        "outputSchema": item.get("outputSchema"),
-        "title": item.get("title"),
-        "annotations": item.get("annotations"),
-    }
-    return Tool(**{key: value for key, value in kwargs.items() if value is not None})
+    wire = dict(item)
+    if isinstance(wire.get("annotations"), dict):
+        wire["annotations"] = ToolAnnotations(**wire["annotations"])
+    return Tool(**wire)
+
+
+class CompatProxy:
+    """Resolve snake_case and camelCase attribute access on a wrapped object."""
+
+    __slots__ = ("_obj",)
+
+    def __init__(self, obj: Any) -> None:
+        object.__setattr__(self, "_obj", obj)
+
+    def __getattr__(self, name: str) -> Any:
+        obj = object.__getattribute__(self, "_obj")
+        val = getattr(obj, name, _MISSING)
+        if val is not _MISSING:
+            return val
+        alt = _snake_to_camel(name) if "_" in name else _camel_to_snake(name)
+        val = getattr(obj, alt, _MISSING)
+        if val is not _MISSING:
+            return val
+        raise AttributeError(
+            f"{type(obj).__name__!r} has no attribute {name!r} or {alt!r}"
+        )
+
+    def __repr__(self) -> str:
+        return f"CompatProxy({object.__getattribute__(self, '_obj')!r})"
+
+    def __iter__(self):
+        return iter(object.__getattribute__(self, "_obj"))
+
+    def __len__(self):
+        return len(object.__getattribute__(self, "_obj"))
+
+    def __getitem__(self, key: Any) -> Any:
+        return object.__getattribute__(self, "_obj")[key]
+
+    def __eq__(self, other):
+        return object.__getattribute__(self, "_obj") == other
+
+    def __bool__(self):
+        return bool(object.__getattribute__(self, "_obj"))
+
+
+def get_field(obj: Any, snake_name: str, camel_name: str, default: Any = None) -> Any:
+    """Read a field that may be spelled snake_case or camelCase."""
+    val = getattr(obj, snake_name, _MISSING)
+    if val is not _MISSING:
+        return val
+    return getattr(obj, camel_name, default)
+
+
+#: The native protocol error, raised for JSON-RPC error responses.
+McpErrorClass = MCPError
+
+
+def make_mcp_error(code: int, message: str) -> Exception:
+    """Create the protocol error a JSON-RPC error response becomes."""
+    return MCPError(code, message)
 
 
 def _call_result(result: dict[str, Any]) -> CompatProxy:
-    return CompatProxy(
-        CallToolResult(
-            content=[_content(item) for item in result.get("content", [])],
-            isError=result.get("isError", False),
-            structuredContent=result.get("structuredContent"),
-        )
-    )
+    wire = dict(result)
+    wire["content"] = [_content(item) for item in result.get("content", [])]
+    wire.setdefault("isError", False)
+    return CompatProxy(CallToolResult(**wire))
 
 
 def _raise_protocol_error(response: dict[str, Any]) -> None:
@@ -115,7 +230,7 @@ def _raise_protocol_error(response: dict[str, Any]) -> None:
 
 
 class _Client:
-    """Translate native JSON-RPC responses into SDK-shaped result models."""
+    """Translate native JSON-RPC responses into light result models."""
 
     def __init__(
         self,
@@ -185,7 +300,7 @@ async def create_native_test_client(
     credential: str | None = None,
     close_server: bool = False,
 ):
-    """Yield an SDK-shaped client for a native MCP server.
+    """Yield a client for a native MCP server.
 
     Args:
         server: A native MCP server with ``handle_message``.

@@ -238,16 +238,6 @@ class TestSSEEventsEndpoint:
 class TestMCPToolsChangedCapability:
     """Tests for MCP tools_changed notification capability."""
 
-    def test_tools_changed_notification_options(self):
-        """tools_changed_notification_options should return options with
-        tools_changed=True."""
-        from toolregistry_server.adapters.mcp._compat import (
-            tools_changed_notification_options,
-        )
-
-        opts = tools_changed_notification_options()
-        assert opts.tools_changed is True
-
     async def test_mcp_server_advertises_tools_changed(self):
         """MCP server should advertise tools.listChanged capability."""
         from toolregistry_server.adapters.mcp import route_table_to_mcp_server

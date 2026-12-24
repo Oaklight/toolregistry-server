@@ -21,12 +21,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from toolregistry_server.adapters.mcp._compat import (
+# The shim is still built on the official SDK, so these tests need the
+# optional ``mcp-sdk`` extra.  TODO(mcp-sdk-removal): drop this guard when the
+# shim is rewritten on the native transport.
+pytest.importorskip("mcp")
+
+from toolregistry_server.adapters.mcp._compat import (  # noqa: E402
     _get_mcp_error_code,
     create_test_client,
 )
-from toolregistry_server.gateway import local_hub, shim
-from toolregistry_server.gateway.endpoint import (
+from toolregistry_server.gateway import local_hub, shim  # noqa: E402
+from toolregistry_server.gateway.endpoint import (  # noqa: E402
     HUB_PROTOCOL_MAJOR,
     HubEndpoint,
     read_live_endpoint,
