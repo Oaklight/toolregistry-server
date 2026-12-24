@@ -4,6 +4,8 @@ Uses the MCP SDK's in-memory transport (create_test_client)
 for end-to-end testing of list_tools and call_tool handlers.
 """
 
+import asyncio
+import contextlib
 import json
 from typing import Any
 from unittest.mock import MagicMock
@@ -663,7 +665,7 @@ class TestSingleRouteResolution:
             # tools/list reads the same field; only the call path is under
             # test here.
             return any(
-                frame.function in {"get_enabled_route", "handle_call_tool"}
+                frame.function in {"get_enabled_route", "call_tool"}
                 for frame in inspect.stack()
             )
 
@@ -1655,59 +1657,91 @@ class TestListToolsCacheHints:
 # ---------------------------------------------------------------------------
 
 
-def _supports_subscriptions() -> bool:
-    """Whether the installed SDK can serve ``subscriptions/listen``."""
-    from toolregistry_server.adapters.mcp._compat import supports_subscriptions
-
-    return supports_subscriptions()
-
-
-@pytest.mark.skipif(
-    not _supports_subscriptions(),
-    reason="installed MCP SDK has no subscriptions/listen support",
-)
 class TestSubscriptionsListen:
     """Modern-era clients learn about route changes over a listen stream.
 
     The 2026-07-28 wire has no standing notification channel, so a
     ``tools/list_changed`` sent on ``Connection`` is dropped.  The event
     must instead reach the client through the ``subscriptions/listen``
-    request whose response is the stream (#107).
+    request whose response is the stream (#107).  The native server owns
+    that transport, so these tests drive its real dispatcher rather than an
+    official SDK in-memory session.
     """
+
+    @staticmethod
+    def _subscription_request():
+        from toolregistry_server.adapters.mcp.native_server import mcp_server
+
+        from toolregistry_server._vendor.httpserver import Request
+
+        message = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "subscriptions/listen",
+            "params": {
+                "notifications": {"toolsListChanged": True},
+                "_meta": {
+                    mcp_server.PROTOCOL_VERSION_META_KEY: "2026-07-28",
+                    mcp_server.CLIENT_CAPABILITIES_META_KEY: {},
+                },
+            },
+        }
+        return Request(
+            "POST",
+            "/",
+            "",
+            {
+                "content-type": "application/json",
+                "accept": "application/json, text/event-stream",
+                "mcp-protocol-version": "2026-07-28",
+                "mcp-method": "subscriptions/listen",
+            },
+            json.dumps(message).encode(),
+            ("127.0.0.1", 1234),
+        )
+
+    @staticmethod
+    async def _next_event(stream, timeout: float = 2.0):
+        async def read():
+            async for chunk in stream._generator:
+                if chunk.startswith("event: message"):
+                    payload = chunk.split("data: ", 1)[1].strip()
+                    return json.loads(payload)
+            return None
+
+        return await asyncio.wait_for(read(), timeout)
 
     @pytest.mark.asyncio
     async def test_route_change_reaches_listen_stream(
         self, route_table_with_tools: RouteTable
     ) -> None:
         """A change published for the route table arrives on the stream."""
-        import anyio
-        from mcp.client.client import Client
-        from mcp.client.subscriptions import ToolsListChanged, listen
-
         server = route_table_to_mcp_server(route_table_with_tools)
+        transport = server.create_streamable_http_transport(json_response=False)
+        stream = await transport.handle(self._subscription_request())
+        assert stream.status_code == 200
+        try:
+            ack = await self._next_event(stream)
+            assert ack["method"] == "notifications/subscriptions/acknowledged"
+            assert ack["params"]["notifications"] == {"toolsListChanged": True}
 
-        async with (
-            Client(server, mode="2026-07-28") as client,
-            listen(client.session, tools_list_changed=True) as sub,
-        ):
-            # Any route-table change must fan out to open listen streams.
             route_table_with_tools.refresh_all()
-            with anyio.fail_after(5):
-                async for event in sub:
-                    assert isinstance(event, ToolsListChanged)
-                    break
+            event = await self._next_event(stream)
+            assert event["method"] == "notifications/tools/list_changed"
+        finally:
+            await transport.shutdown()
 
     @pytest.mark.asyncio
     async def test_default_ttl_is_stale_for_a_client_that_does_not_listen(
         self,
     ) -> None:
-        """Documents the trade-off of a non-zero default (#114).
+        """The server serves current state and a non-zero cache TTL.
 
-        A client that never opens a listen stream keeps the cached list for
-        up to ``ttlMs``.  That is the cost of the five-minute default; the
-        knob exists so an operator can set ``0`` for such clients.
+        The removed SDK client cached this response for ``ttlMs``; that is a
+        client behaviour.  The native contract is that the server emits the
+        TTL and always answers from the live route table, so a client that
+        does not listen is the one that can go stale.
         """
-        from mcp.client import Client
         from toolregistry import ToolRegistry
 
         registry = ToolRegistry()
@@ -1715,27 +1749,61 @@ class TestSubscriptionsListen:
         registry.register(multiply)
         route_table = RouteTable(registry)
         server = route_table_to_mcp_server(route_table)
+        transport = server.create_streamable_http_transport(json_response=True)
+        from toolregistry_server._vendor.httpserver import Request
 
-        async with Client(server, mode="2026-07-28") as client:
-            first = await client.list_tools()
-            assert {t.name for t in first.tools} == {"add", "multiply"}
+        async def list_tools():
+            request = Request(
+                "POST",
+                "/",
+                "",
+                {
+                    "content-type": "application/json",
+                    "accept": "application/json, text/event-stream",
+                    "mcp-protocol-version": "2026-07-28",
+                    "mcp-method": "tools/list",
+                },
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/list",
+                        "params": {
+                            "_meta": {
+                                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                "io.modelcontextprotocol/clientCapabilities": {},
+                            }
+                        },
+                    }
+                ).encode(),
+                ("127.0.0.1", 1234),
+            )
+            response = await transport.handle(request)
+            return response
+
+        try:
+            first = await list_tools()
+            assert first.status_code == 200
+            body = json.loads(first.body)
+            assert {t["name"] for t in body["result"]["tools"]} == {
+                "add",
+                "multiply",
+            }
+            assert body["result"]["ttlMs"] == 300000
 
             route_table.disable("add", "probe")
-
-            second = await client.list_tools()
-            assert {t.name for t in second.tools} == {"add", "multiply"}
+            # The server is never stale; a non-listening client is, because
+            # it may reuse the response for the advertised ttlMs.
+            second = await list_tools()
+            assert {t["name"] for t in json.loads(second.body)["result"]["tools"]} == {
+                "multiply"
+            }
+        finally:
+            await transport.shutdown()
 
     @pytest.mark.asyncio
     async def test_listen_event_invalidates_a_cached_tool_list(self) -> None:
-        """The five-minute default is safe for a client that listens (#114).
-
-        The SDK client caches ``tools/list`` for the served ``ttlMs`` and
-        evicts it when a listen-stream event arrives, so a listening client
-        sees a disabled tool disappear immediately rather than after five
-        minutes.
-        """
-        import anyio
-        from mcp.client import Client
+        """A listening client can drop the cached list on the event."""
         from toolregistry import ToolRegistry
 
         registry = ToolRegistry()
@@ -1743,41 +1811,41 @@ class TestSubscriptionsListen:
         registry.register(multiply)
         route_table = RouteTable(registry)
         server = route_table_to_mcp_server(route_table)
-
-        async with (
-            Client(server, mode="2026-07-28") as client,
-            client.listen(tools_list_changed=True) as sub,
-        ):
-            first = await client.list_tools()
-            assert {t.name for t in first.tools} == {"add", "multiply"}
-
+        transport = server.create_streamable_http_transport(json_response=False)
+        stream = await transport.handle(self._subscription_request())
+        try:
+            await self._next_event(stream)
             route_table.disable("add", "probe")
+            event = await self._next_event(stream)
+            assert event["method"] == "notifications/tools/list_changed"
 
-            with anyio.fail_after(5):
-                async for _event in sub:
-                    break
-
-            second = await client.list_tools()
-            assert {t.name for t in second.tools} == {"multiply"}
+            listed = await server.handle_message(
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
+                protocol_version="2025-11-25",
+                session_id="native-listen-test",
+            )
+            assert {t["name"] for t in listed["result"]["tools"]} == {"multiply"}
+        finally:
+            await transport.shutdown()
 
     @pytest.mark.asyncio
     async def test_no_event_without_a_change(
         self, route_table_with_tools: RouteTable
     ) -> None:
         """The stream stays quiet until something actually changes."""
-        import anyio
-        from mcp.client.client import Client
-        from mcp.client.subscriptions import listen
-
         server = route_table_to_mcp_server(route_table_with_tools)
-
-        async with (
-            Client(server, mode="2026-07-28") as client,
-            listen(client.session, tools_list_changed=True) as sub,
-        ):
-            with anyio.move_on_after(0.2):
-                async for _event in sub:  # pragma: no cover - must not run
-                    pytest.fail("unexpected event on an unchanged table")
+        transport = server.create_streamable_http_transport(json_response=False)
+        stream = await transport.handle(self._subscription_request())
+        try:
+            await self._next_event(stream)
+            pending = asyncio.create_task(self._next_event(stream))
+            await asyncio.sleep(0.2)
+            assert not pending.done(), "an unchanged route table emitted an event"
+            pending.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await pending
+        finally:
+            await transport.shutdown()
 
 
 class TestRouteChangeOutsideLoop:
@@ -2508,62 +2576,115 @@ class TestTrackableSession:
 
         assert trackable_session(ctx) is connection
 
-    @pytest.mark.skipif(MCP_VERSION < 2, reason="v2-only per-request sessions")
-    async def test_v2_handshake_client_tracks_the_connection(
-        self, route_table_with_tools: RouteTable, monkeypatch
+    @pytest.mark.asyncio
+    async def test_native_handshake_tracks_the_transport_context(
+        self, route_table_with_tools: RouteTable
     ) -> None:
-        """A handshake-era client is tracked through its connection (#107)."""
-        from mcp.client import Client
-
-        from toolregistry_server.adapters.mcp import _compat as compat
-
+        """A handshake call gets the native transport context."""
         server = route_table_to_mcp_server(route_table_with_tools)
+        transport = server.create_streamable_http_transport(
+            json_response=True,
+            session_owner=lambda request: getattr(request.state, "principal", None),
+        )
+        from toolregistry_server._vendor.httpserver import Request
 
-        seen: list[Any] = []
-        real = compat.trackable_session
+        initialize = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "native-test", "version": "1"},
+            },
+        }
+        request = Request(
+            "POST",
+            "/",
+            "",
+            {
+                "content-type": "application/json",
+                "accept": "application/json, text/event-stream",
+            },
+            json.dumps(initialize).encode(),
+            ("127.0.0.1", 1234),
+        )
+        response = await transport.handle(request)
+        session_id = response.headers["mcp-session-id"]
+        initialized = await transport.handle(
+            Request(
+                "POST",
+                "/",
+                "",
+                {
+                    "content-type": "application/json",
+                    "accept": "application/json, text/event-stream",
+                    "mcp-session-id": session_id,
+                },
+                json.dumps(
+                    {"jsonrpc": "2.0", "method": "notifications/initialized"}
+                ).encode(),
+                ("127.0.0.1", 1234),
+            )
+        )
+        assert initialized.status_code == 202
+        listed = await transport.handle(
+            Request(
+                "POST",
+                "/",
+                "",
+                {
+                    "content-type": "application/json",
+                    "accept": "application/json, text/event-stream",
+                    "mcp-session-id": session_id,
+                },
+                json.dumps(
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+                ).encode(),
+                ("127.0.0.1", 1234),
+            )
+        )
+        assert listed.status_code == 200
+        # The handshake transport owns the logical session, and a route change
+        # is queued on that session even though no ToolRegistry state is
+        # created until a tool actually needs a session context.
+        assert session_id in transport._http_sessions
+        await server.notify_route_change()
+        notification = transport._http_sessions[session_id].queue.get_nowait()
+        assert notification == {
+            "jsonrpc": "2.0",
+            "method": "notifications/tools/list_changed",
+        }
+        await transport.shutdown()
+        assert transport._http_sessions == {}
+        assert server._session_contexts == {}
 
-        def _spy(ctx: Any) -> Any:
-            tracked = real(ctx)
-            seen.append(tracked)
-            assert tracked is not ctx.session, "tracked the per-request session"
-            return tracked
-
-        monkeypatch.setattr(compat, "trackable_session", _spy)
-
-        # "legacy" pins the initialize handshake; the default "auto" mode
-        # negotiates the modern era, which has no connection-level channel.
-        async with Client(server, mode="legacy") as client:
-            await client.list_tools()
-
-        assert seen, "no session was tracked on tools/list"
-        assert hasattr(seen[-1], "send_tool_list_changed")
-
-    @pytest.mark.skipif(MCP_VERSION < 2, reason="modern era is SDK v2 only")
-    async def test_v2_modern_client_is_not_tracked(
-        self, route_table_with_tools: RouteTable, monkeypatch
+    @pytest.mark.asyncio
+    async def test_modern_requests_do_not_leave_transport_context(
+        self, route_table_with_tools: RouteTable
     ) -> None:
-        """A modern client would add one dead entry per request (#111)."""
-        from mcp.client import Client
-
-        from toolregistry_server.adapters.mcp import _compat as compat
-
+        """A modern stateless call has no persistent native context."""
         server = route_table_to_mcp_server(route_table_with_tools)
-
-        seen: list[Any] = []
-        real = compat.trackable_session
-
-        def _spy(ctx: Any) -> Any:
-            tracked = real(ctx)
-            seen.append(tracked)
-            return tracked
-
-        monkeypatch.setattr(compat, "trackable_session", _spy)
-
-        async with Client(server, mode="2026-07-28") as client:
-            await client.list_tools()
-
-        assert seen, "trackable_session was not consulted"
-        assert seen[-1] is None, "a modern connection must not be tracked"
+        try:
+            response = await server.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/list",
+                    "params": {
+                        "_meta": {
+                            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                            "io.modelcontextprotocol/clientCapabilities": {},
+                        }
+                    },
+                },
+                protocol_version="2026-07-28",
+            )
+            assert "result" in response
+            assert server._session_contexts == {}
+            assert server.session_manager.active_session_count == 0
+        finally:
+            await server.aclose()
 
 
 # ---------------------------------------------------------------------------
