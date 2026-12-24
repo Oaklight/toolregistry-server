@@ -90,7 +90,8 @@ App().serve_openapi(registry=registry, host="0.0.0.0", port=8000)
 
 - **App 编排层** — 规范的入口点，将 `ToolRegistry` → `RouteTable` → 适配器串联在一个可组合对象中；可重写 `prepare_registry()` 以使用自定义注册表
 - **OpenAPI 适配器** — 自动生成 schema 的 RESTful HTTP 端点
-- **MCP 适配器** — 用于 LLM 集成的 [Model Context Protocol](https://modelcontextprotocol.io/)
+- **MCP 适配器** — 通过原生内置传输提供用于 LLM 集成的 [Model Context Protocol](https://modelcontextprotocol.io/)
+- **Gateway 适配器** — 同一个原生监听器提供 OpenAPI、MCP streamable HTTP、旧版 SSE，以及使用独立运维令牌的可选管理面板
 - **可扩展 CLI** — 子类化 `CLI` 并重写 `configure_subparsers()` 以添加标志；使用 `ServerIdentity` 自定义品牌标识
 - **认证** — 通过 `auth.load_tokens()` 内置 Bearer 令牌支持
 - **路由表** — 连接注册表和适配器的内部路由层（`RouteEntry` 对象）
@@ -104,8 +105,9 @@ graph TD
     CLI[CLI<br/><i>子类化 · configure_subparsers</i>]
     APP[App<br/><i>serve_openapi · serve_mcp · prepare_registry</i>]
     RT[RouteTable<br/><i>内部路由层<br/>RouteEntry · RouteEntry · ...</i>]
-    OA[OpenAPIAdapter<br/>FastAPI · REST]
-    MA[MCPAdapter<br/>MCP SDK · LLM 集成]
+    OA[OpenAPIAdapter<br/>内置 httpserver · REST]
+    MA[MCPAdapter<br/>原生 MCP · LLM 集成]
+    GW[GatewayAdapter<br/>OpenAPI · MCP · SSE · 可选管理面板]
     GA[gRPC 适配器<br/>规划中]
     TR[ToolRegistry<br/>工具定义]
 
@@ -114,6 +116,7 @@ graph TD
     APP --> RT
     RT --> OA
     RT --> MA
+    RT --> GW
     RT -.-> GA
 ```
 

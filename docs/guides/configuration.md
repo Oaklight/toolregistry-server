@@ -314,8 +314,8 @@ add、remove、replace 会把配置写回服务器启动时使用的文件，因
 
 ## Gateway 前端
 
-`gateway` 子命令在一个进程、一个监听器上同时提供 OpenAPI 适配器、两种 MCP HTTP 传输
-与管理面板：
+`gateway` 子命令在一个原生 zerodep `httpserver` 进程和监听器上同时提供
+OpenAPI 适配器、两种 MCP HTTP 传输与可选的运维管理面板：
 
 ```bash
 toolregistry-server gateway --config tools.yaml --port 8000
@@ -353,11 +353,9 @@ gateway:
 `--openapi`、`--mcp`、`--sse` 与 `--admin` 可对本次进程覆盖文件设置。启用标记在每个请求上读取：禁用某个前端后，
 其路径立即返回 `404`，无需重启，也不影响其他前端。修改路径同样在下一个请求生效。
 
-ASGI lifespan 启动时创建一个 `StreamableHTTPSessionManager`，结束时关闭。启用或禁用
-MCP 前端不会重建它。gateway 始终用一个 ASGI 应用提供所有启用的前端，因此多个前端
-必须使用默认的 `fastapi` 后端；启用多个前端时 `--backend httpserver` 会被拒绝，
-该后端只能提供 openapi 前端。该后端在监听器根路径提供 OpenAPI，因此 openapi
-路径覆盖会被拒绝，而不是静默忽略。
+原生 MCP 分发器及其会话管理器随网关启动，并在关闭时释放。启用或禁用 MCP 前端
+不会重建它们。四个前端共享同一个原生应用。`--backend` 只接受 `httpserver`；
+此前的 FastAPI/Starlette/Uvicorn ASGI 后端与 `gateway/openapi_asgi.py` 已移除。
 
 `--tokens`（以及 `API_BEARER_TOKEN`）用同一组令牌保护 OpenAPI 与 MCP 前端。管理
 面板刻意不在该令牌集合内，详见[管理面板](#管理面板)。配置令牌或 `--keys-db` 后，
@@ -366,8 +364,9 @@ MCP 的受保护资源元数据位于 `/.well-known/oauth-protected-resource<MCP
 
 ### 管理面板
 
-`--admin` 启用面板，`--admin-path` 修改挂载路径。面板就是 core 的 ToolRegistry 管理
-界面，因此使用 core 面板自己的令牌与会话鉴权，而不是 gateway 的 Bearer 令牌。用
+`--admin` 启用面板，`--admin-path` 修改挂载路径。面板是 `toolregistry_server.admin`
+提供的 ToolRegistry 管理界面，因此使用该面板自己的令牌与会话鉴权，而不是 gateway 的
+Bearer 令牌。用
 `--admin-token TOKEN` 或更推荐的 `--admin-token-file PATH` 配置运维令牌：
 
 ```bash
@@ -381,10 +380,10 @@ toolregistry-server gateway \
 面板默认禁用。启用但未配置运维令牌会导致启动失败；gateway 的对外令牌无法打开面板：
 只用对外令牌请求 `/admin/api/info` 会得到 `401`。
 
-gateway 只监听一个对外端口。进程内部在回环地址的临时端口启动 core 的 `AdminServer`，
-并把管理前端反向代理过去，同时保留公开的 `Host` 头，使面板的同源检查继续有效。内部
-监听器从不接受非回环连接。面板在前端启用后的第一个请求到来时启动；前端禁用期间，其
-路径返回 `404`，没有任何管理请求到达面板。
+gateway 只监听一个对外端口。进程内部在回环地址的临时端口启动
+`toolregistry_server.admin.AdminServer`，并把管理前端反向代理过去，同时保留公开的
+`Host` 头，使面板的同源检查继续有效。内部监听器从不接受非回环连接。面板随网关在启用
+该前端时启动；前端禁用期间，其路径返回 `404`，没有任何管理请求到达面板。
 
 面板会用进程中的实时对象加载 gateway 管理扩展：
 
@@ -399,14 +398,13 @@ gateway 只监听一个对外端口。进程内部在回环地址的临时端口
 处理器加载扩展资源，任何资源都不包含密钥。禁用管理前端后，面板根路径及其下所有扩展
 路由都返回 `404`。
 
-托管面板要求 core `toolregistry` 提供管理扩展契约（`ADMIN_EXTENSION_API == 1`，即
-core 0.21.0 或更新的版本）。旧版 core 上该前端会以明确错误拒绝启动；默认配置不会加载
-它。
+托管面板要求 `toolregistry_server.admin` 提供的管理扩展契约（`ADMIN_EXTENSION_API == 1`）。
+契约不满足会阻止面板启动；默认配置不会启用该前端。
 
 `--keys-db` 是 gateway 的限定作用域密钥选项，执行规则见[认证](authentication.md#限定作用域的-api-密钥)。
 面板共享该存储，因此在面板中创建或吊销的密钥会在下一个工具请求生效。
 
-三个页面及其操作见[网关管理面板指南](gateway-admin.md)。
+各面板页面及其操作见[网关管理面板指南](gateway-admin.md)。
 
 ### 运行期前端 API
 
@@ -434,12 +432,9 @@ gateway.update_frontend("sse", path="/events")
 即使写入失败，运行期变更仍然生效。`--no-config-write`（或 `write_config=False`）
 关闭写入，并在 `warning` 中报告。
 
-在 `--backend httpserver` 下，OpenAPI 前端没有挂载前缀：它直接服务在监听根
-（`/tools`、`/openapi.json`、`/docs`、`/redoc`、`/events`）。应用构建之后再注册的
-工具立即可调用；被移除的工具保留其路由并返回 503，与 FastAPI 后端一致。
-因此 `list_frontends()` 把它的
-`path` 报告为 `"/"` 并附带一条 `note` 说明原因；把这个 `"/"` 原样传给
-`update_frontend` 会被视为无变更而不是报错，所以保存未改动的记录也能成功。
+OpenAPI 前端保留其配置的挂载前缀，默认为 `/openapi`。应用构建之后再注册的工具
+立即可调用；被移除的工具保留其路由并返回 `503`。原生分发器在每个请求上匹配前端
+路径与启用标记。
 
 ## 环境变量
 

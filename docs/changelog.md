@@ -8,10 +8,13 @@
 
 ### 变更
 
+- **原生 zerodep 网关**：`GatewayAdapter` 与独立 HTTP 服务器现在只使用内置 zerodep `httpserver` 与原生 MCP 传输。FastAPI/Starlette/Uvicorn 网关后端与 `gateway/openapi_asgi.py` 已移除；网关 `--backend` 只接受 `httpserver`。
+- **网关前端与密钥**：同一个监听器提供 `/openapi`、`/mcp` 上的 MCP streamable HTTP、`/sse` 上的旧版 SSE，以及使用独立运维令牌的可选 `/admin` 前端。前端路径与启用变更按请求生效。通过 `--keys-db` 使用的 SQLite `ApiKeyStore` 持久化限定作用域的客户端密钥；创建响应包含名称、作用域、id 与一次性 secret，前端更新使用 `PATCH`，撤销使用 `POST .../revoke`。原生网关没有 `/health` 路由；启用管理前端时，可将 `/admin/api/info` 的预期 `401` 或实际前端响应用作就绪检查。示例使用 `GatewayAdapter`、SQLite `keys.db`，其 walkthrough 覆盖全部四个前端与持久旧版 SSE。
+- **依赖兼容边界**：基础依赖为 `toolregistry>=0.22.0,<1.0.0`。`openapi` 与 `gateway` extras 保留为空兼容 extra，`all` 只包含 `mcp` extra。官方 `mcp>=1.22,<3` 仍供独立的客户端与 hub 兼容路径使用，原生网关服务器不需要它。
 - **内置 `jsonschema` 0.4.7**：内置校验器现在保留布尔 `$ref` 目标（`true`/`false`），并正确合并 `allOf`/`anyOf`/`oneOf` 中的布尔子 schema；无公开 API 变化。工具参数校验现在会拒绝此前被指向 `false` 的 `$ref` 放行的数据。
 
 - **管理相关导入适配移出 core**：`toolregistry_server.admin` 从顶层 `toolregistry` 包导入 `ExecutionLog`、`ExecutionLogEntry` 与 `ExecutionStatus`，并以回退方式读取 `warning_collector`（没有管理面板的 core 用 `toolregistry.execution_log`，0.21.0 用 `toolregistry.admin.execution_log`），因此 server 在 core 删除面板前后都能工作。测试只使用公开的 core 名称。
-- **core 版本下限提高到 `toolregistry>=0.21.0`**：现已位于本包的管理面板需要 `first_server_url` 与 `ToolMetadata.max_result_tokens`，0.20.1 没有它们。CI 现在只从 PyPI 安装 core，不再使用 Test PyPI 索引，因为那里有一个与正式版内容不同的 `0.21.0` 构建。
+- **core 版本下限提高到 `toolregistry>=0.22.0,<1.0.0`**：server 使用调整后的 core 模块路径、`ToolConfig.tool_parameters` 与网关管理契约。此前管理面板迁入本包时需要 `first_server_url` 与 `ToolMetadata.max_result_tokens`，0.20.1 没有它们。CI 现在只从 PyPI 安装 core，不再使用 Test PyPI 索引，因为那里有一个与正式版内容不同的 `0.21.0` 构建。
 - **`/api/logs` 比被它取代的 core 处理器更严格、信息更多**：`limit` 必须是 1 到 1000 的整数（0、超过 1000 或非数字返回 400）；`has_warnings` 必须是 `true` 或 `false`（其他值返回 400）；未知的 `status` 返回空列表，而不是返回全部。`/api/logs/stats` 不再报告 `total_added` 与 `max_entries`，改为报告 `by_key` 与 `by_outcome`，接受与表格相同的筛选条件，并按结果而不是状态统计被拒绝和繁忙的调用。日志条目新增 `principal`、`outcome` 与 ISO 格式的 `timestamp`。
 - **技能路由在没有 Agent Skills 的 core 上降级**：已安装的 `toolregistry` 不含 Agent Skills（已发布的 0.21.0 及更早版本）时，`GET /api/skills` 返回空列表并带 `available: false`，单个技能路由返回 404，Skills 标签页会说明原因。
 - **管理面板迁入 `toolregistry-server`**：面板服务、处理器、认证、扩展契约（`ADMIN_EXTENSION_API`，仍为版本 1）、来源注册与 Web UI 现位于 `toolregistry_server.admin`。网关的 admin 前端改用该模块，不再使用 `toolregistry.admin`。`ExecutionLog` 保留在核心库。来源注册从 `toolregistry.netpolicy` 导入出站策略。
@@ -19,9 +22,13 @@
 - **内置日志标签页的筛选**：`GET /api/logs` 与 `/api/logs/stats` 支持 `outcome`、`key_id`、`key_label`、`since`、`until`，条目带 `principal`。日志页新增“主体”列，并在未启用执行日志时给出提示。
 - **网关面板样式**：扩展页面使用面板的设计令牌、分组三列表单（控件高 36px）和紧凑的表内按钮。
 
+### 移除
+
+- **ASGI 网关依赖与模块**：FastAPI/Starlette/Uvicorn 网关后端与 `gateway/openapi_asgi.py` 已移除。现有的 `openapi` 与 `gateway` extras 仅保留以便继续接受显式安装这些 extra 的命令，它们不安装服务器包。
+
 ### 新增
 
-- **网关连通性暴露**：`toolregistry-server gateway`（以及 `local-hub`）接受 `--connectivity {none,cloudflare_quick,cloudflare_auth}`，配合 `--cf-token`/`--cf-token-file`、`--cf-hostname`、`--cloudflared-bin`、`--cf-timeout` 与 `--connectivity-fallback`，也支持 `connectivity` 配置段。隧道在 TCP 监听器绑定后启动，在关闭时停止；要求 ASGI 后端与认证。`cloudflare_quick` 从 `cloudflared tunnel --url` 的输出解析临时 `trycloudflare.com` URL；`cloudflare_auth` 执行 `cloudflared tunnel run --token`，按 hostname 与 tunnel id 持有本地租约，根据固定主机名推导 `--server-url`，动态 quick 提供者不能与 OAuth 同时使用。提供者通过 `ConnectivityProvider`/`register_provider` 注册，因此后续添加 Tailscale Funnel 与登录类提供者无需改动网关。见[连通性暴露](guides/connectivity.md)。
+- **网关连通性暴露**：`toolregistry-server gateway`（以及 `local-hub`）接受 `--connectivity {none,cloudflare_quick,cloudflare_auth,reverse_tunnel}`，配合 `--cf-token`/`--cf-token-file`、`--cf-hostname`、`--cloudflared-bin`、`--cf-timeout` 与 `--connectivity-fallback`，也支持 `connectivity` 配置段。隧道在 TCP 监听器绑定后启动，在关闭时停止；要求原生 `httpserver` 后端与认证。`cloudflare_quick` 从 `cloudflared tunnel --url` 的输出解析临时 `trycloudflare.com` URL；`cloudflare_auth` 执行 `cloudflared tunnel run --token`，按 hostname 与 tunnel id 持有本地租约，根据固定主机名推导 `--server-url`，动态 quick 提供者不能与 OAuth 同时使用。提供者通过 `ConnectivityProvider`/`register_provider` 注册，因此后续添加 Tailscale Funnel 与登录类提供者无需改动网关。见[连通性暴露](guides/connectivity.md)。
 - **连通性状态与隧道页面**：`GatewayAdapter.connectivity_status()` 返回 `provider`、`status`、`origin` 与 `error`；隧道就绪时网关记录公开源，并监控隧道子进程，意外退出时把暴露标记为 `failed`、清空公开源并释放固定隧道租约。管理扩展提供只读路由 `GET /ext/gateway/connectivity`，面板新增 **隧道** 标签页显示同一条记录，不提供启停操作。
 - **反向隧道暴露**：`--connectivity reverse_tunnel`（以及 `reverse_tunnel` 提供者）在 `--reverse-listen HOST:PORT` 监听并把 TCP 连接转发到网关实际绑定端口，用于暴露已经转发到部署机的入站隧道。`--public-origin URL` 提供静态源，用于推导 `--server-url` 与 OAuth audience；配置键为 `listen_host`、`listen_port` 与 `public_origin`。绑定失败会导致启动失败；关闭时关闭监听器与所有转发连接。
 - **连通性审查加固**：Cloudflare 隧道令牌改为通过 `TUNNEL_TOKEN` 传给 `cloudflared` 而非命令行参数；启动输出匹配成功后停止入队；陈旧固定隧道租约在逐键咨询锁下回收；动态源提供者及启用回退的固定隧道不能与 OAuth 共用；quick 隧道源在运行期更新 `server_url`，主机名/IPv6 校验拒绝非法值。
@@ -68,7 +75,7 @@
 - **边缘中继加固**：`--cf-proxy` / `--cf-ssh-jump` 使用的本地中继限制并发处理数（32），本机连接洪泛不会再创建无限线程或无限拨号代理；改用 `selectors` 代替 `select`，停止时不再因传输中而抛出 `ValueError`，且支持大于 1023 的描述符；为 `https://` 代理读取 TLS 缓冲字节；把 EOF 作为半关闭转发，不再丢掉另一个方向的数据；`stop()` 之后到达的连接直接拒绝；中继监听线程退出时把暴露标记为失败。申请响应里仅包含"rate limit"字样不再被当作限流，除非状态码是错误。
 
 - **代理与 SSH 跳板传输真正经过代理**：`cloudflared` 连接 Cloudflare 边缘时不会使用 `HTTP_PROXY`/`ALL_PROXY`，其 quick 隧道申请也不支持代理，因此提供者现在会启动本地边缘中继，通过配置的 HTTP/SOCKS 代理（或 SSH SOCKS 转发）连接 Cloudflare 边缘，传入 `--edge`，强制使用 `--protocol http2`（此前的 `auto` 尝试可能选择 UDP 上的 QUIC），并通过同一传输申请 quick 隧道。`cloudflared` 仍通过环境变量 `TUNNEL_TOKEN` 接收令牌。
-- **优雅关闭释放连通性资源**：启用连通性暴露时，网关吸收 uvicorn 的 SIGTERM 重抛信号，从而在进程退出前终止隧道子进程并释放固定隧道租约，而不是留下陈旧租约。
+- **优雅关闭释放连通性资源**：原生网关在关闭时停止当前连通性暴露，从而在进程退出前终止隧道子进程并释放固定隧道租约，而不是留下陈旧租约。
 - **MCP 返回参数校验错误，而不是笼统的执行失败**（#291）：缺少参数或参数类型错误的调用现在返回 `isError` 工具结果，列出失败字段和校验器的原因；工具函数体抛出的异常仍隐藏为稳定的 `Tool '<name>' execution failed` 文案。没有校验模型的代理工具现在按其 JSON Schema 校验，与 OpenAPI 适配器一致；`call_deferred` 也会校验转发给延迟工具的参数（OpenAPI 将同样的失败返回为 422）。两个适配器共用参数校验模块，避免规则漂移。
 - **#278 审查引出的 OAuth 后续修复**：校验器的发现、JWKS 与内省拒绝重定向（3xx 不再能把已筛查的请求改指到另一台主机）；已存在的锁文件或 `.locks` 目录会被收紧为 `0600`/`0700`，符号链接的目录会被拒绝；授权请求遇到暂时性失败时返回 503；OAuth 回调始终返回 HTML（包括意外错误），其返回链接改为相对路径，因此在挂载前缀下也能用；diff 移除或更改来源时会关闭它打开的 MCP 连接；OAuth 参考文档补充了 DNS rebinding 与回调 URL 规范化的说明。
 - **一次性 `apply_config` 不再忽略 `oauth.clients`**（#275）：`apply_config` 与 `registry_from_config` 接受 `oauth_provider`；未提供时，含有 `oauth.clients` 条目的配置会抛出 `ConfigError`，而不是以未认证方式连接受保护来源。

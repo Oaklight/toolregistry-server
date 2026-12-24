@@ -38,8 +38,9 @@ toolregistry-server [选项] <子命令> [子命令选项]
 toolregistry-server openapi [选项]
 ```
 
-独立服务器始终运行在内联的 `httpserver` 上：不需要 extra，也没有 `--backend` 与
-`--reload`（两者都只属于 uvicorn）。`gateway` 命令保留 `--backend` 选择。
+独立服务器始终运行在内置的 `httpserver` 上：不需要 extra，也没有 `--backend` 与
+`--reload`。`gateway` 命令同样使用 `httpserver`，但保留 `--backend`，且只有
+`httpserver` 这一个选项。
 
 | 选项 | 默认值 | 说明 |
 |------|--------|------|
@@ -155,8 +156,8 @@ toolregistry-server mcp \
 toolregistry-server gateway [选项]
 ```
 
-一个 ASGI 应用把 OpenAPI 适配器挂载在 `/openapi`、MCP streamable-HTTP 挂载在
-`/mcp`、MCP SSE 挂载在 `/sse`、管理面板挂载在 `/admin`。每个前端的路径可配置，
+一个原生 zerodep `httpserver` 应用把 OpenAPI 适配器挂载在 `/openapi`、MCP streamable-HTTP 挂载在
+`/mcp`、MCP SSE 挂载在 `/sse`、可选管理面板挂载在 `/admin`。每个前端的路径可配置，
 启用标记按请求检查。管理面板默认禁用。
 
 | 选项 | 默认值 | 说明 |
@@ -183,8 +184,8 @@ toolregistry-server gateway [选项]
 | `--oauth-introspection-optional` | `false` | 内省端点失败时回退到本地校验；默认情况下失败即拒绝令牌 |
 | `--oauth-allow-private-hosts` | `false` | 允许 OAuth 发现、JWKS 与内省访问回环、链路本地或私有地址；默认拒绝 |
 | `--server-url URL` | 由 `--host`/`--port` 推导 | 受保护资源元数据中使用的公开 MCP URL |
-| `--backend {fastapi,httpserver}` | `fastapi` | 多个前端必须使用 `fastapi`；`httpserver` 只能提供 openapi 前端 |
-| `--openapi-path PATH` | `/openapi` | OpenAPI 挂载路径（`--backend httpserver` 下会被拒绝，因为该后端在监听器根路径提供服务） |
+| `--backend {httpserver}` | `httpserver` | 原生 zerodep HTTP 后端；默认值且唯一选项 |
+| `--openapi-path PATH` | `/openapi` | OpenAPI 挂载路径 |
 | `--mcp-path PATH` | `/mcp` | MCP streamable-HTTP 挂载路径 |
 | `--sse-path PATH` | `/sse` | MCP SSE 挂载路径 |
 | `--admin-path PATH` | `/admin` | 管理面板挂载路径 |
@@ -200,7 +201,7 @@ toolregistry-server gateway [选项]
 | `--concurrency-timeout SECONDS` | `30` | 调用等待空位的上限，超时返回 `-32000` |
 | `--execution-log` / `--no-execution-log` | 配置 `--keys-db` 时开启 | 在注册表执行日志中记录每次工具调用。见[认证](../guides/authentication.md#执行日志) |
 | `--admin-allow-private-hosts` | `false` | 允许面板拉取解析到私有地址的来源 URL |
-| `--connectivity {none,cloudflare_quick,cloudflare_auth}` | `none` | 通过出站隧道暴露监听器。要求 ASGI 后端、TCP 监听与认证。见[连通性暴露指南](../../guides/connectivity.md) |
+| `--connectivity {none,cloudflare_quick,cloudflare_auth}` | `none` | 通过出站隧道暴露监听器。要求原生后端、TCP 监听与认证。见[连通性暴露指南](../../guides/connectivity.md) |
 | `--connectivity-fallback` / `--no-connectivity-fallback` | 关闭 | 固定隧道冲突时允许回退到 `cloudflare_quick` |
 | `--cf-token TOKEN` | - | `cloudflare_auth` 使用的 Cloudflare 隧道令牌；推荐改用 `--cf-token-file` |
 | `--cf-token-file PATH` | - | 从文件读取 Cloudflare 隧道令牌 |
@@ -239,7 +240,8 @@ toolregistry-server gateway \
 被禁用的前端返回 `404`，不会触达注册表。前端路径与启用标记也可以保存在配置文件的
 `gateway.frontends` 下；参见[配置指南](../../guides/configuration.md)。
 管理面板使用自己的运维令牌，而不是 `--tokens` 集合；扩展页面位于面板挂载路径之下
-（例如 `/admin/ext/gateway/keys`）。Keys、Frontends 与 Sources 三个页面的说明见
+（例如 `/admin/ext/gateway/keys`）。Keys、Clients、Frontends 与 Tunnel 四个标签页，
+以及内置 Sources 与 Tools 操作的说明见
 [网关管理面板指南](../../guides/gateway-admin.md)。
 
 ### `local-hub` — 为本地 MCP 客户端运行一个共享网关

@@ -2,7 +2,7 @@
 
 本指南带您了解使用 `toolregistry-server` 当前版本 API 将工具发布为服务的基本用法。
 
-需要 Python 3.10–3.13 与 `toolregistry>=0.20.1`；两者随包安装（参见[安装](installation.md)）。
+需要 Python 3.10–3.14 与 `toolregistry>=0.22.0,<1.0.0`；两者随包安装（参见[安装](installation.md)）。
 
 ## 编程方式：OpenAPI 服务器
 

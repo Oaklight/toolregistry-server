@@ -8,30 +8,31 @@
 pip install toolregistry-server
 ```
 
-这会安装核心路由层（`RouteTable`、`RouteEntry`）以及零依赖的 `httpserver`
-OpenAPI 服务器，独立 `openapi` 命令即运行在它之上。MCP 支持与 ASGI gateway 后端属于
-extra。
+这会安装核心路由层（`RouteTable`、`RouteEntry`）、零依赖的 `httpserver`
+OpenAPI 服务器与原生网关。独立 `openapi`、`mcp` 和 `gateway` 服务器都使用内置的
+zerodep 模块。官方 MCP SDK 是供客户端与 hub 路径使用的独立兼容 extra。
 
 ## 协议支持
 
 !!! tip
     **zsh 用户**（macOS 默认 shell）：需要用引号包裹包名，例如 `pip install 'toolregistry-server[gateway]'` — zsh 会将 `[]` 解释为通配符。
 
-### ASGI Gateway 后端
+### 原生 Gateway
 
-gateway 在同一个 ASGI 应用中提供 OpenAPI、MCP 与管理面板，其 ASGI 后端需要
-FastAPI 与 uvicorn：
+gateway 在同一个原生 zerodep `httpserver` 监听器上提供 OpenAPI、MCP streamable HTTP、
+旧版 MCP SSE 与可选管理面板。它不需要 extra，也不使用 FastAPI、Starlette、Uvicorn 或 ASGI：
+
+```bash
+pip install toolregistry-server
+```
+
+兼容 extra 不会安装任何额外包：
 
 ```bash
 pip install toolregistry-server[gateway]
 ```
 
-这将额外安装：
-
-- `FastAPI` (>=0.119.0)
-- `Uvicorn` 及标准扩展 (>=0.24.0)
-
-独立 `openapi` 命令不需要该 extra。它的 OAuth 资源服务器使用随包内置的 `zerodep`
+独立 `openapi` 命令同样不需要 extra。它的 OAuth 资源服务器使用随包内置的 `zerodep`
 JWS 模块校验令牌，因此除 `toolregistry` 本身外不需要任何第三方包：
 
 ```bash
@@ -48,9 +49,8 @@ pip install toolregistry-server[openapi]
 pip install toolregistry-server[mcp]
 ```
 
-这将额外安装：
-
-- `mcp` SDK (>=1.22.0,<3)
+这会安装官方 `mcp` SDK (>=1.22.0,<3)，供独立的客户端与 hub 兼容路径使用。
+原生网关与独立 MCP 服务器不需要它。
 
 ### 完整安装
 
@@ -60,7 +60,8 @@ pip install toolregistry-server[mcp]
 pip install toolregistry-server[all]
 ```
 
-`all` 会安装 `openapi` 与 `mcp` extra。有界的 spec 正则校验是单独的可选项：
+`all` 只包含 `mcp` extra。空的 `openapi` 与 `gateway` 兼容 extra 不安装任何依赖。
+有界的 spec 正则校验是单独的可选项：
 
 ### 有界的 Spec 正则校验（可选）
 
@@ -89,8 +90,8 @@ pip install -e ".[all,dev]"
 
 ## 系统要求
 
-- **Python**: 3.10 或更高版本（已在 3.10–3.13 上测试）
-- **核心依赖**: [`toolregistry`](https://toolregistry.readthedocs.io/) >= 0.20.1,<1.0.0
+- **Python**: 3.10 或更高版本（已在 3.10–3.14 上测试）
+- **核心依赖**: [`toolregistry`](https://toolregistry.readthedocs.io/) >= 0.22.0,<1.0.0
 
 ## 验证安装
 

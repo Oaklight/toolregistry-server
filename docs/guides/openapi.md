@@ -1,6 +1,6 @@
 # OpenAPI 适配器
 
-OpenAPI 适配器将 `ToolRegistry` 工具暴露为 RESTful HTTP 端点，可使用 [FastAPI](https://fastapi.tiangolo.com/) 或内联的零依赖 `httpserver` 后端。
+OpenAPI 适配器使用内置的零依赖 `httpserver` 后端，将 `ToolRegistry` 工具暴露为 RESTful HTTP 端点。
 
 ## 概述
 
@@ -14,7 +14,7 @@ OpenAPI 适配器将 `ToolRegistry` 工具暴露为 RESTful HTTP 端点，可使
 - 实现基于 ETag 的 HTTP 缓存
 - 支持允许额外属性的 schema（`additionalProperties` 缺省、为 `true` 或 `{}`），例如 `call_deferred` 的 `**kwargs`
 
-## 不使用 FastAPI 构建文档
+## 直接构建文档
 
 `RouteTable` 已经持有 API 契约，因此可以直接由它生成 OpenAPI 文档：
 
@@ -127,7 +127,7 @@ base URL 在 core 允许的范围内跟随文档：只有保存的 base URL 本�
 `updated` 表示。每次拉取都在 I/O 之前重新校验规范 URL，因此 URL 现在解析到被拒绝
 地址的源会失败，注册表与上一份有效文档保持不变。
 
-网关通过 `POST /ext/gateway/sources/<id>/refresh` 暴露该操作（返回 diff），并在
+网关在管理前端使用默认挂载时，通过 `POST /admin/ext/gateway/sources/<id>/refresh` 暴露该操作（返回 diff），并在
 OpenAPI 源所在行提供 **刷新规范**（Refresh spec）动作。路由刷新——
 `RouteTable.refresh()`、`refresh_all()`，以及 `/tools` 上的 `last_refreshed_at`
 字段——只根据注册表中已有的工具重建路由。
@@ -173,14 +173,12 @@ curl -N http://localhost:8000/events
 
 ## HTTP 后端
 
-独立 `openapi` 命令运行在内联的 `httpserver` 上，不需要任何第三方包。`gateway`
-命令有两种后端，OpenAPI 线上契约完全一致：
+独立 `openapi` 命令与网关的 OpenAPI 前端都运行在内置的 `httpserver` 上，不需要任何第三方服务器包：
 
-| 命令 | 后端 | 服务器 | 第三方依赖 |
+| 命令 | 后端 | 服务器 | 第三方服务器依赖 |
 |---|---|---|---|
-| `openapi` | `httpserver`（唯一） | 内联的 `httpserver` | 无 |
-| `gateway` | `fastapi`（默认） | uvicorn | FastAPI 与 uvicorn（`[gateway]`） |
-| `gateway` | `httpserver` | 内联的 `httpserver` | 无；只能提供 openapi 前端 |
+| `openapi` | `httpserver`（唯一） | 内置的 `httpserver` | 无 |
+| `gateway` | `httpserver`（唯一） | 内置的 `httpserver` | 无 |
 
 ```bash
 toolregistry-server openapi --config tools.yaml
@@ -192,18 +190,19 @@ OpenAPIAdapter(route_table)                    # 独立服务，始终 httpserve
 App().serve_openapi(config_path="tools.yaml")  # 同一路径的 app 封装
 ```
 
-`httpserver` 是 epic #101 的零依赖路径，也是独立服务的唯一后端：路由、422
-`{"detail": [...]}` 结构、`/tools` 与 `/openapi.json` 上的 ETag/`304` 行为、以及
-`/events` 的 Server-Sent Events 流都一致。有一组差分测试同时启动 gateway 的两种后端
-并通过真实 socket 断言状态码、`ETag` 与响应体字节完全相同。`--backend` 只属于
-gateway；独立 `openapi` 命令既没有 `--backend` 也没有 `--reload`，而向 gateway 的
-run 传入 `reload=True` 只会记录告警并被忽略。
+`httpserver` 提供工具路由、422 `{"detail": [...]}` 结构、`/tools` 与
+`/openapi.json` 上的 ETag/`304` 行为，以及 `/events` 的 Server-Sent Events 流。
+网关将此应用与 MCP streamable HTTP、旧版 SSE 和可选管理前端组合。
+`--backend` 只接受 `httpserver`；独立 `openapi` 命令既没有 `--backend` 也没有
+`--reload`，而向 gateway 的 run 传入 `reload=True` 只会记录告警并被忽略。
 
-两个后端都用同一个辅助函数编码工具结果，该函数使用 core 的 `ToolResultJSONEncoder`：`bytes` 结果在两个后端上都是 base64，非有限浮点数与 `Decimal`（`NaN`、`Infinity`）都输出 `null`，而不是裸 `NaN` 或字符串 `"NaN"`。
+独立服务器与网关使用同一个辅助函数编码工具结果，该函数使用 core 的
+`ToolResultJSONEncoder`：`bytes` 结果编码为 base64，非有限浮点数与 `Decimal`
+（`NaN`、`Infinity`）都输出 `null`，而不是裸 `NaN` 或字符串 `"NaN"`。
 
 ### 请求体上限
 
-两个后端共用 `--max-body-size`（默认 `1048576`，即 1 MiB）：
+独立服务器与网关共用 `--max-body-size`（默认 `1048576`，即 1 MiB）：
 
 ```bash
 toolregistry-server openapi --config tools.yaml --max-body-size 4194304
@@ -213,7 +212,7 @@ toolregistry-server openapi --config tools.yaml --max-body-size 4194304
 OpenAPIAdapter(route_table, max_body_size=4 * 1024 * 1024)
 ```
 
-该值必须是正整数：CLI 在解析参数时拒绝零或负数，`OpenAPIAdapter` 会抛出 `ValueError`。超过上限的请求在两个后端上都返回 HTTP `413`，响应体为 JSON `{"detail": "Request body too large"}`。
+该值必须是正整数：CLI 在解析参数时拒绝零或负数，`OpenAPIAdapter` 会抛出 `ValueError`。超过上限的请求在这两种服务路径上都返回 HTTP `413`，响应体为 JSON `{"detail": "Request body too large"}`。
 
 ## 来自 spec 的正则
 

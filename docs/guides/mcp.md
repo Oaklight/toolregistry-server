@@ -1,8 +1,11 @@
 # MCP 适配器
 
-MCP 适配器通过 [模型上下文协议](https://modelcontextprotocol.io/) 将 `ToolRegistry` 工具暴露给 LLM 集成。
+MCP 适配器通过 [模型上下文协议](https://modelcontextprotocol.io/) 将 `ToolRegistry` 工具暴露给 LLM 集成。其服务器与 stdio、SSE、streamable HTTP 传输均使用原生内置 zerodep 模块，这些服务路径不需要官方 MCP SDK。
 
 ## 概述
+
+官方 `mcp>=1.22,<3` extra 仍供独立的客户端与 hub-shim 兼容路径使用。只有这些路径
+需要时才安装 `toolregistry-server[mcp]`；原生网关服务器不需要它。
 
 适配器：
 
@@ -112,7 +115,7 @@ await adapter.run_async(transport="stdio")
 from toolregistry_server.adapters.mcp import MCPAdapter, run_stdio
 
 adapter = MCPAdapter(route_table)
-server = adapter.server   # mcp.server.lowlevel.Server 实例
+server = adapter.server   # 原生内置 MCP 服务器实例
 asyncio.run(run_stdio(server))
 ```
 

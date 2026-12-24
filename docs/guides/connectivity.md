@@ -7,8 +7,8 @@ title: 连通性暴露
 网关可以通过出站隧道把本地 TCP 监听暴露到公网，而不改变 OpenAPI、MCP
 或管理面板前端的运行方式。隧道在监听器绑定后启动，在网关关闭时停止。
 
-暴露功能默认关闭（`none`），要求使用 ASGI 后端（`--backend fastapi`）、
-TCP 监听（不能使用 `--socket`），以及至少一种认证方式（`--tokens`、
+暴露功能默认关闭（`none`），要求使用原生 `httpserver` 后端（唯一的 `--backend`
+选项）、TCP 监听（不能使用 `--socket`），以及至少一种认证方式（`--tokens`、
 `--keys-db` 或 OAuth）。未配置认证时网关会拒绝暴露。
 
 ## 提供者
@@ -192,7 +192,7 @@ connectivity:
 
 `status` 取值为 `disabled`、`stopped`（已配置但尚未启动）、`starting`、
 `active` 或 `failed`。管理面板的 **隧道** 页面通过
-`GET /ext/gateway/connectivity` 显示同一条记录；该接口只读，没有启停路由。
+`GET /admin/ext/gateway/connectivity`（默认管理挂载）显示同一条记录；该接口只读，没有启停路由。
 隧道就绪时网关会记录公开源；如果隧道子进程意外退出，状态会标记为
 `failed`（清空公开源并释放租约）。
 

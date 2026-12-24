@@ -88,14 +88,14 @@ title: OAuth 参考
 ## Swagger UI 重定向页
 
 Swagger UI 在授权码流程结束时打开文档页旁的 `oauth2-redirect.html`。OpenAPI 前端会自己
-提供该页面，两个后端都如此：
+提供该页面，服务路径均使用原生 `httpserver`：
 
-| 后端 | 页面 | Swagger UI 设置 |
-|------|------|-----------------|
-| 独立 `openapi`（`httpserver`） | 监听器根路径的 `GET /oauth2-redirect.html` | `/docs` 把 `oauth2RedirectUrl` 设为相对路径 `oauth2-redirect.html` |
-| `gateway`（ASGI） | `GET <openapi 路径>/oauth2-redirect.html`，例如 `/openapi/oauth2-redirect.html` | `/docs` 把 `oauth2RedirectUrl` 设为 `<openapi 路径>/oauth2-redirect.html`，文档 URL 设为 `<openapi 路径>/openapi.json` |
+| 服务路径 | 页面 | Swagger UI 设置 |
+|----------|------|-----------------|
+| 独立 `openapi` | 监听器根路径的 `GET /oauth2-redirect.html` | `/docs` 把 `oauth2RedirectUrl` 设为相对路径 `oauth2-redirect.html` |
+| `gateway` | `GET <openapi 路径>/oauth2-redirect.html`，例如 `/openapi/oauth2-redirect.html` | `/docs` 把 `oauth2RedirectUrl` 设为 `<openapi 路径>/oauth2-redirect.html`，文档 URL 设为 `<openapi 路径>/openapi.json` |
 
-两者都跟随配置的路径，因此 `--openapi-path /rest` 会把页面移到
+两者都跟随配置的路径，因此 `--openapi-path /rest` 会把网关页面移到
 `/rest/oauth2-redirect.html`。gateway 在 Bearer 包装之前应答该路径，独立路由则免于
 令牌检查。
 
@@ -306,7 +306,7 @@ JWKS 中的密钥并轮换到至少 2048 位，或改用 ES256 密钥。
 此前已开始的流程。
 
 比较是文本比较，而浏览器会规范化它发送的 URL：主机名转为小写，默认端口被去掉。请按这种
-规范形式书写条目（`https://panel.example.com/ext/gateway/oauth/callback`，而不是
+规范形式书写条目（默认网关挂载下为 `https://panel.example.com/admin/ext/gateway/oauth/callback`，而不是
 `https://Panel.Example.com:443/...`），否则回调会被拒绝。
 
 
@@ -327,8 +327,8 @@ core #399），请求仍可能到达第一次解析未返回的地址。要把�
 
 
 gateway 面板负责驱动授权码流程。带有 `reauth_required` 的来源会显示 **授权** 按钮，
-它以面板的回调 URL `<面板源>/ext/gateway/oauth/callback` 调用
-`POST /ext/gateway/sources/<id>/authorize`。请把这个 URL 原样写入条目的
+在默认网关挂载下，它以面板的回调 URL `<面板源>/admin/ext/gateway/oauth/callback` 调用
+`POST /admin/ext/gateway/sources/<id>/authorize`。请把这个 URL 原样写入条目的
 `redirect_uris`，并在授权服务器注册。回调完成兑换、重试该来源，并返回一个小型 HTML
 页面，既不回显授权码也不回显令牌。没有 `oauth.clients` 声明时，两个路由都返回 503。
 
