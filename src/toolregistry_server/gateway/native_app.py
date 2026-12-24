@@ -29,6 +29,7 @@ from .._vendor.httpserver import (
     _StreamingCleanup,
 )
 from .._vendor.structlog import get_logger
+from ..adapters.openapi.server_app import _drain_rejected_stream
 from ..oauth.redirect import OAUTH2_REDIRECT_PATH, oauth2_redirect_html
 from .frontends import FrontendRegistry
 from .native_auth import authenticate_request, json_error
@@ -395,7 +396,12 @@ class NativeGatewayApp(App):
                 state.get("drain_after_response", False)
                 or body_state.state.pending_chunk_size is not None
             )
-            if should_drain:
+            if state.get("stream_body_rejected", False) and reader is not None:
+                # A mounted OpenAPI handler rejected its stream in the dispatch
+                # child.  The connection task owns the socket and consumes the
+                # HTTP frames, leaving socket closure to the normal finalizer.
+                await _drain_rejected_stream(reader, body_state)
+            elif should_drain and reader is not None:
                 pending = body_state.state.pending_chunk_size
                 try:
                     await _drain_unread_body(

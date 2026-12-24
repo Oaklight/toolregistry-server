@@ -36,6 +36,7 @@ import contextlib
 import hashlib
 import html
 import json
+import re
 import tempfile
 import threading
 import time
@@ -48,7 +49,6 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
 from ..._vendor.httpserver import (
-    _REJECT_DRAIN_FACTOR,
     _REJECT_DRAIN_TIMEOUT,
     DEFAULT_MAX_BODY_SIZE,
     App,
@@ -97,11 +97,11 @@ if TYPE_CHECKING:
 
 logger = get_logger()
 
-#: Set while a streamed tool body is rejected for exceeding the transport cap.
-#: ``ContextVar`` keeps the flag local to the connection task, since one
-#: :class:`App` serves many connections concurrently.
-_STREAM_BODY_REJECTED: ContextVar[bool] = ContextVar(
-    "toolregistry_stream_body_rejected", default=False
+#: Shared mutable rejection state for one streamed request.  The dispatch
+#: child task inherits the cell from its connection task; mutating the cell
+#: crosses that task boundary, while a ContextVar assignment would not.
+_STREAM_BODY_REJECTED: ContextVar[list[bool] | None] = ContextVar(
+    "toolregistry_stream_body_rejected", default=None
 )
 
 #: Swagger UI release served to ``/docs``.  Pinned, not a floating major
@@ -373,10 +373,18 @@ async def _read_json_payload(request: Any, buffered_limit: int) -> Any:
                 # The transport raised from inside the body generator, which
                 # terminates it: the vendored server can no longer resume the
                 # stream to drain the unread tail.  Record the rejection so
-                # ``_DetailEnvelopeApp`` drains the socket after the 413 is
+                # ``_DetailEnvelopeApp`` drains the HTTP body after the 413 is
                 # written; otherwise closing sends RST and newer http.client
                 # versions surface that instead of the response.
-                _STREAM_BODY_REJECTED.set(True)
+                rejected = _STREAM_BODY_REJECTED.get()
+                if rejected is not None:
+                    rejected[0] = True
+                gateway_state = getattr(request.state, "gateway_state", None)
+                if gateway_state is not None:
+                    # NativeGatewayApp owns the connection finalizer and shares
+                    # this dictionary with the mounted child request.  Its
+                    # ContextVar alone cannot cross the dispatch task boundary.
+                    gateway_state["stream_body_rejected"] = True
                 raise _BodyTooLarge from None
             raise
         except asyncio.IncompleteReadError:
@@ -912,45 +920,91 @@ def _add_framework_errors(app: App) -> None:
         return _error(405, "Method Not Allowed")
 
 
-async def _drain_rejected_stream(reader: Any, max_body_size: int) -> None:
-    """Discard a rejected streamed body after its ``413`` has been written.
+_CHUNK_SIZE = re.compile(rb"[0-9A-Fa-f]+")
+_MAX_DRAIN_LINE = 8192
 
-    The vendored server's ``_drain_unconsumed_body_stream`` resumes the
-    request's body generator, but an over-cap chunked body makes that
-    generator raise the transport ``413`` and terminate, so there is nothing
-    left to resume.  The unread tail then stays in the socket and closing
-    sends RST, which newer ``http.client`` versions surface as
-    ``ConnectionResetError`` instead of the response.
 
-    This reads the rest of the body until EOF or the vendored server's
-    bounded drain budget is spent.  The ``413`` already says
-    ``Connection: close``, so a conforming client closes after reading it and
-    the read reaches EOF; ``_REJECT_DRAIN_TIMEOUT`` bounds a client that keeps
-    the connection open.  The bytes are discarded, never buffered.
+async def _read_drain_line(reader: Any) -> bytes:
+    """Read one bounded HTTP control line without consuming the next frame."""
+    # StreamReader bounds this read by its configured line limit and leaves
+    # bytes after the LF buffered.  Enforce a smaller drain bound.
+    line = await reader.readline()
+    if len(line) > _MAX_DRAIN_LINE:
+        raise ValueError("HTTP drain line exceeds its bound")
+    return line
+
+
+async def _discard_drain_bytes(reader: Any, length: int) -> None:
+    """Discard exactly *length* bytes or raise on premature EOF."""
+    remaining = length
+    while remaining:
+        data = await reader.read(min(65536, remaining))
+        if not data:
+            raise asyncio.IncompleteReadError(data, remaining)
+        remaining -= len(data)
+
+
+def _parse_drain_chunk_size(size_line: bytes) -> int:
+    """Parse a chunk size line, allowing extensions but no invalid digits."""
+    if not size_line:
+        raise asyncio.IncompleteReadError(size_line, 1)
+    size_text = size_line.split(b";", 1)[0].strip()
+    if not _CHUNK_SIZE.fullmatch(size_text):
+        raise ValueError("Invalid chunk size")
+    return int(size_text, 16)
+
+
+async def _discard_drain_trailers(reader: Any) -> None:
+    """Consume trailers through their terminating blank line."""
+    while True:
+        trailer = await _read_drain_line(reader)
+        if not trailer:
+            raise asyncio.IncompleteReadError(trailer, 1)
+        if trailer in (b"\r\n", b"\n"):
+            return
+
+
+async def _discard_rejected_chunks(reader: Any, pending: int) -> None:
+    """Consume the pending chunk and all frames through the final trailer."""
+    size = pending
+    while True:
+        if size:
+            await _discard_drain_bytes(reader, size)
+            ending = await _read_drain_line(reader)
+            if ending not in (b"\r\n", b"\n"):
+                raise ValueError("Invalid chunk data ending")
+        size = _parse_drain_chunk_size(await _read_drain_line(reader))
+        if size == 0:
+            await _discard_drain_trailers(reader)
+            return
+
+
+async def _drain_rejected_stream(reader: Any, body_state: Any) -> None:
+    """Discard an iterator-rejected chunked body through its trailer section.
+
+    The body iterator raised ``413`` after reading the over-cap chunk's size
+    line.  Its generator cannot be resumed, so consume that chunk's data and
+    CRLF, then later chunk frames, and stop after the zero chunk's complete
+    trailer section.  This is an HTTP framing boundary, not TCP EOF: the
+    client may keep its write side open after finishing the upload.
 
     Args:
-        reader: Client stream, positioned after the chunk whose size line
-            crossed the cap.
-        max_body_size: The transport body cap; the budget scales from it.
+        reader: Client stream, positioned at the pending chunk's data.
+        body_state: Shared request state containing ``pending_chunk_size``.
     """
-    budget = _REJECT_DRAIN_FACTOR * max_body_size
-    if budget <= 0:
+    pending = body_state.state.pending_chunk_size
+    if pending is None:
         return
-
-    discarded = 0
-
-    async def _discard() -> None:
-        nonlocal discarded
-        while discarded < budget:
-            chunk = await reader.read(min(65536, budget - discarded))
-            if not chunk:
-                return
-            discarded += len(chunk)
-
-    with contextlib.suppress(
-        asyncio.TimeoutError, asyncio.IncompleteReadError, OSError, ValueError
-    ):
-        await asyncio.wait_for(_discard(), timeout=_REJECT_DRAIN_TIMEOUT)
+    try:
+        with contextlib.suppress(
+            asyncio.TimeoutError, asyncio.IncompleteReadError, OSError, ValueError
+        ):
+            await asyncio.wait_for(
+                _discard_rejected_chunks(reader, pending),
+                timeout=_REJECT_DRAIN_TIMEOUT,
+            )
+    finally:
+        body_state.state.pending_chunk_size = None
 
 
 class _DetailEnvelopeApp(App):
@@ -1003,9 +1057,9 @@ class _DetailEnvelopeApp(App):
 
         A streamed route that crosses the transport cap has already lost its
         resumable body source (see :func:`_drain_rejected_stream`), so the
-        socket is drained here, after the ``413`` is on the wire and before
-        the connection closes.  The flag is a ``ContextVar`` because this one
-        :class:`App` serves every connection task concurrently.
+        remaining HTTP body is drained here after the ``413`` is on the wire
+        and before the connection closes.  Each request gets a new cell, and resetting
+        the ``ContextVar`` restores the enclosing connection context.
         """
         streaming = body_source is not None or (
             body_state is not None and body_state.preload_required is False
@@ -1028,7 +1082,8 @@ class _DetailEnvelopeApp(App):
                 disconnect_check_interval=disconnect_check_interval,
                 disconnect_cleanup_timeout=disconnect_cleanup_timeout,
             )
-        token = _STREAM_BODY_REJECTED.set(False)
+        rejected = [False]
+        token = _STREAM_BODY_REJECTED.set(rejected)
         try:
             keep = await super()._serve_one(
                 method,
@@ -1048,10 +1103,9 @@ class _DetailEnvelopeApp(App):
                 disconnect_cleanup_timeout=disconnect_cleanup_timeout,
             )
         finally:
-            rejected = _STREAM_BODY_REJECTED.get()
             _STREAM_BODY_REJECTED.reset(token)
-        if rejected and reader is not None:
-            await _drain_rejected_stream(reader, self.max_body_size)
+        if rejected[0] and reader is not None and body_state is not None:
+            await _drain_rejected_stream(reader, body_state)
         return keep
 
 

@@ -7,6 +7,8 @@ prove that the wire contract of the FastAPI app survives the port.
 
 import asyncio
 import json
+import select
+import socket
 import threading
 import time
 import urllib.error
@@ -829,6 +831,87 @@ class TestStreamedToolBodies:
             app.shutdown()
         assert response.status == 413
         assert "too large" in json.loads(body)["detail"].lower()
+
+    def test_mib_chunked_body_over_the_cap_is_a_413_not_a_reset(self, body_limit_table):
+        """The server waits for the HTTP body boundary, not a client FIN.
+
+        ``streamed=4096`` selects the iterator-raised streaming path.  The
+        response is read after the over-cap size line, then the complete
+        remaining body is sent while the client write side stays open.
+        """
+        app = self._app(body_limit_table, buffered=1024, streamed=4096)
+        url = _serve(app)
+        port = int(url.rsplit(":", 1)[1])
+        path = body_limit_table.get_route("echo_len").path
+        try:
+            for size in (100_000, 1_048_576, 4_000_000):
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                    sock.settimeout(5)
+                    stream = sock.makefile("rb")
+                    try:
+                        sock.sendall(
+                            (
+                                f"POST {path} HTTP/1.1\r\n"
+                                "Host: localhost\r\n"
+                                "Content-Type: application/json\r\n"
+                                "Transfer-Encoding: chunked\r\n\r\n"
+                            ).encode()
+                        )
+                        prefix = b'{"text": "'
+                        suffix = b'"}'
+                        payload = (
+                            prefix + b"x" * (size - len(prefix) - len(suffix)) + suffix
+                        )
+                        assert len(payload) == size
+                        sock.sendall(f"{len(prefix):x}\r\n".encode() + prefix + b"\r\n")
+                        # The size line alone crosses the cap.  No data from
+                        # this chunk has been sent when the 413 arrives.
+                        sock.sendall(
+                            f"{size - len(prefix):x};rejected=yes\r\n".encode()
+                        )
+
+                        status = stream.readline()
+                        headers = {}
+                        while line := stream.readline():
+                            if line == b"\r\n":
+                                break
+                            key, value = line.decode("latin-1").split(":", 1)
+                            headers[key.lower()] = value.strip()
+                        body = stream.read(int(headers["content-length"]))
+                        assert status.startswith(b"HTTP/1.1 413 "), size
+                        assert json.loads(body) == {
+                            "detail": "Request body too large"
+                        }, size
+
+                        # MSG_PEEK does not consume a valid later FIN.  A
+                        # timeout here is expected; readable EOF is not.
+                        readable, _, _ = select.select([sock], [], [], 0.1)
+                        assert not readable or sock.recv(1, socket.MSG_PEEK), size
+
+                        # Include another chunk and trailers to prove that the
+                        # drain follows HTTP framing through the final blank
+                        # line, rather than stopping at the first zero chunk.
+                        tail = payload[len(prefix) :]
+                        following = b"after"
+                        remaining = (
+                            tail
+                            + b"\r\n"
+                            + f"{len(following):x};part=two\r\n".encode()
+                            + following
+                            + b"\r\n0;done=yes\r\nX-Test: complete\r\n\r\n"
+                        )
+                        # A following chunk and a non-empty trailer section
+                        # prove that draining follows the complete HTTP body.
+                        for offset in range(0, len(remaining), 65536):
+                            sock.sendall(remaining[offset : offset + 65536])
+
+                        started = time.monotonic()
+                        assert stream.read() == b"", size
+                        assert time.monotonic() - started < 1.5, size
+                    finally:
+                        stream.close()
+        finally:
+            app.shutdown()
 
 
 class TestShutdown:
