@@ -63,7 +63,7 @@ jobs:
         run: >
           python -m pytest
           tests/interop
-          tests/test_hub_shim.py
+          tests/test_hub_shim_stdio.py
           -q
 
       - name: Open or update issue
