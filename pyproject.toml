@@ -46,16 +46,21 @@ openapi = []
 # Kept as a compatibility extra.  Gateway and standalone HTTP transports use
 # vendored zerodep modules and need no third-party server packages.
 gateway = []
-# Floor raised from 1.17.0: mcp < 1.22 imports a pydantic internal that
-# pydantic 2.12+ removed, so those versions fail at import with a current
-# pydantic (see #95).
-mcp = ["mcp>=1.22.0,<3"]
+# Kept as a compatibility extra.  The MCP server runs on the vendored native
+# implementation and needs no third-party package.
+mcp = []
+# Explicit opt-in to the official MCP Python SDK.  It is not used by the
+# server runtime; it serves as an interoperability client in the tests and
+# backs the SDK-based stdio hub shim.  Floor 1.22: mcp < 1.22 imports a
+# pydantic internal that pydantic 2.12+ removed (see #95).  No other extra
+# (including ``all``) includes it.
+mcp-sdk = ["mcp>=1.22.0,<3"]
 # Bounded execution of spec-supplied regexes.  Without this extra the server
 # does not execute spec patterns at all; with it, every match is bounded by a
 # per-match timeout and a per-request budget.  Kept out of ``all`` so the
 # default test matrix keeps covering the no-regex fallback.
 regex = ["regex>=2024.4.16"]
-all = ["toolregistry-server[mcp]"]
+all = []
 dev = [
     # The tests mint RS256 tokens with PyJWT; the server verifies them with
     # the vendored ``jwt`` module, so PyJWT is a test-only dependency.

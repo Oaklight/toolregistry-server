@@ -19,9 +19,12 @@ import urllib.request
 import pytest
 from toolregistry import ToolRegistry
 
-from tests.native_test_client import create_native_test_client
+from tests.native_test_client import (
+    McpErrorClass,
+    create_native_test_client,
+    get_field,
+)
 from toolregistry_server import RouteTable
-from toolregistry_server.adapters.mcp._compat import McpErrorClass, get_field
 from toolregistry_server.gateway import GatewayAdapter
 from toolregistry_server.keystore import ApiKeyStore
 
