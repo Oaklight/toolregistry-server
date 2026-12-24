@@ -16,6 +16,10 @@ while the hub is down:
 The endpoint document is discovery, not proof of life: the shim cannot hold
 the hub's lock, so "a document exists but nothing answers on its address" is
 treated as "no hub" and the shim starts one through the ``ensure`` path.
+
+The shim needs no official MCP SDK.  The stdio side is the vendored
+``mcp_server`` dispatcher; the hub side is the vendored ``mcp`` client, which
+reaches the hub over TCP or a Unix socket.
 """
 
 from __future__ import annotations
@@ -23,10 +27,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
-import importlib
 import json
+import sys
 import time
-import weakref
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
@@ -35,14 +38,13 @@ from typing import Any
 
 from .. import __version__
 from .._vendor.structlog import get_logger
-from ..adapters.mcp._compat import (
-    create_mcp_server,
-    get_field,
-    make_mcp_error,
-    tools_changed_notification_options,
-)
+from .._vendor_loader import import_vendored_module
 from . import local_hub
 from .endpoint import DEFAULT_NAME, EndpointError, HubEndpoint, read_live_endpoint
+
+mcp_client = import_vendored_module("mcp", ("jsonrpc", "httpclient", "sse"))
+mcp_server = import_vendored_module("mcp_server", ("httpserver", "jsonrpc", "sse"))
+MCPError = mcp_server.MCPError
 
 logger = get_logger()
 
@@ -57,6 +59,13 @@ HUB_ERROR_CODE = -32000
 SPAWN_COOLDOWN = 60.0
 #: Seconds a session cleanup may take before its task is abandoned.
 CLEANUP_TIMEOUT = 10.0
+#: Seconds one hub read may stay silent before the transport gives up.  A tool
+#: call has no overall limit of its own (``CALL_TIMEOUT`` is only a backstop).
+READ_TIMEOUT = 300.0
+#: Backstop for one hub request, in seconds.
+CALL_TIMEOUT = 86400.0
+#: Largest hub response the shim buffers.
+MAX_RESPONSE_SIZE = 128 * 1024 * 1024
 
 Notifier = Callable[[], Awaitable[None]]
 
@@ -109,49 +118,12 @@ class ShimConfig:
         return secret
 
 
-def _streamable_http_module() -> Any:
-    return importlib.import_module("mcp.client.streamable_http")
-
-
-def _sdk_http_module(transport_module: Any) -> Any:
-    """Return the HTTP client module the installed MCP SDK uses.
-
-    SDK 2.x talks to ``httpx2``; 1.x talks to ``httpx``.  Reading the module
-    the transport imported keeps the shim's UDS client on the same library as
-    the transport, instead of adding a second one.
-    """
-    for name in ("httpx2", "httpx"):
-        module = getattr(transport_module, name, None)
-        if module is not None:
-            return module
-    return importlib.import_module("httpx")
-
-
-def _http_client(
-    transport_module: Any, socket_path: str | None, credential: str | None
-) -> Any:
-    """Build the async HTTP client the streamable-HTTP transport uses."""
-    http = _sdk_http_module(transport_module)
-    # The streamable-HTTP transport keeps a GET stream open, so the client
-    # needs the SDK's read timeout (300 s); the library default (5 s) would
-    # tear the transport down while the hub is simply quiet.
-    timeout = http.Timeout(30.0, read=300.0)
-    headers = {"Authorization": f"Bearer {credential}"} if credential else None
-    if socket_path is None:
-        return http.AsyncClient(headers=headers, timeout=timeout)
-    return http.AsyncClient(
-        transport=http.AsyncHTTPTransport(uds=socket_path),
-        headers=headers,
-        timeout=timeout,
-    )
-
-
-def open_hub_transport(
+def open_hub_client(
     url: str,
     socket_path: str | None = None,
     credential: str | None = None,
 ) -> Any:
-    """Open the streamable-HTTP transport to a hub.
+    """Build the (not yet connected) MCP client for a hub.
 
     Args:
         url: MCP endpoint URL (``http://host:port/mcp`` or a placeholder for
@@ -161,41 +133,21 @@ def open_hub_transport(
             not key-scoped.  The key is only ever sent to the hub's address.
 
     Returns:
-        An async context manager yielding ``(read_stream, write_stream)``.
-
-    Raises:
-        ShimError: When the installed SDK has no streamable-HTTP client.
+        An ``MCPClient``; entering it as an async context manager connects
+        and initializes it.
     """
-    module = _streamable_http_module()
-    new_style = getattr(module, "streamable_http_client", None)
-    if new_style is not None:
-        client = (
-            _http_client(module, socket_path, credential)
-            if socket_path or credential
-            else None
-        )
-        return new_style(url, http_client=client)
-
-    old_style = getattr(module, "streamablehttp_client", None)
-    if old_style is None:  # pragma: no cover - both names cover the range
-        raise ShimError("the installed MCP SDK has no streamable-HTTP client")
     headers = {"Authorization": f"Bearer {credential}"} if credential else None
-    if socket_path is None:
-        return old_style(url, headers=headers)
-
-    def factory(*_args: Any, **kwargs: Any) -> Any:
-        allowed = {
-            key: kwargs[key] for key in ("headers", "timeout", "auth") if key in kwargs
-        }
-        http = _sdk_http_module(module)
-        client_headers = allowed.pop("headers", None) or headers
-        return http.AsyncClient(
-            transport=http.AsyncHTTPTransport(uds=socket_path),
-            headers=client_headers,
-            **allowed,
-        )
-
-    return old_style(url, headers=headers, httpx_client_factory=factory)
+    return mcp_client.MCPClient(
+        url,
+        headers=headers,
+        uds=socket_path,
+        timeout=CALL_TIMEOUT,
+        io_timeout=READ_TIMEOUT,
+        max_response_size=MAX_RESPONSE_SIZE,
+        client_info=mcp_client.Implementation(
+            name="toolregistry-hub-shim", version=__version__
+        ),
+    )
 
 
 def endpoint_url(endpoint: HubEndpoint) -> str:
@@ -213,13 +165,21 @@ def endpoint_url(endpoint: HubEndpoint) -> str:
     return f"{endpoint.url or 'http://127.0.0.1'}{path}"
 
 
+def _field(item: Any, snake: str, camel: str) -> Any:
+    """Read a field from an object or mapping, in either spelling."""
+    if isinstance(item, Mapping):
+        return item[snake] if snake in item else item.get(camel)
+    value = getattr(item, snake, None)
+    return value if value is not None else getattr(item, camel, None)
+
+
 def tool_fingerprint(tools: list[Any]) -> str:
     """Return a stable digest of the tool names, descriptions and schemas."""
     signature = [
         {
-            "name": get_field(tool, "name", "name"),
-            "description": get_field(tool, "description", "description"),
-            "schema": get_field(tool, "input_schema", "inputSchema"),
+            "name": _field(tool, "name", "name"),
+            "description": _field(tool, "description", "description"),
+            "schema": _field(tool, "input_schema", "inputSchema"),
         }
         for tool in tools
     ]
@@ -231,7 +191,7 @@ def _unavailable(config: ShimConfig, detail: str | None = None) -> Exception:
     message = f"hub {config.name!r} is unavailable"
     if detail:
         message = f"{message}: {detail}"
-    return make_mcp_error(HUB_ERROR_CODE, message)
+    return MCPError(HUB_ERROR_CODE, message)
 
 
 def _describe_exception(exc: BaseException) -> str:
@@ -255,8 +215,8 @@ class HubConnection:
         self._config = config
         self._credential = config.credential()
         self._session: Any = None
-        self._owner: asyncio.Task | None = None
-        self._stop: asyncio.Event | None = None
+        self._stack: AsyncExitStack | None = None
+        self._endpoint: HubEndpoint | None = None
         self._tools: list[Any] = []
         self._fingerprint: str | None = None
         # Fingerprint of the list the client was last served, empty answers
@@ -323,9 +283,10 @@ class HubConnection:
         """
         async with self._lock:
             if self._session is not None:
-                if self._owner is not None and not self._owner.done():
+                if await asyncio.to_thread(self._is_current):
                     return True
-                # The hub session ended while idle; reconnect before the call.
+                # The hub that served this session is gone or was replaced
+                # while the shim was idle; reconnect before the call.
                 await self._drop()
             try:
                 endpoint = await asyncio.to_thread(self._discover)
@@ -348,7 +309,7 @@ class HubConnection:
             return []
         session = self._session
         try:
-            result = await asyncio.wait_for(
+            tools = await asyncio.wait_for(
                 session.list_tools(), self._config.connect_timeout
             )
         except Exception as exc:
@@ -357,7 +318,7 @@ class HubConnection:
             self._schedule_reconnect()
             self._served = tool_fingerprint([])
             return []
-        self._update_tools(list(result.tools))
+        self._update_tools(list(tools))
         self._served = self._fingerprint
         return self._tools
 
@@ -372,10 +333,10 @@ class HubConnection:
             The hub's ``CallToolResult``.
 
         Raises:
-            Exception: An MCP error carrying :data:`HUB_ERROR_CODE` when the
-                hub cannot serve this call.  Both SDK generations turn it
-                into an ``isError`` tool result with the message; the next
-                request may succeed once the background reconnect finishes.
+            MCPError: Carrying :data:`HUB_ERROR_CODE` when the hub cannot
+                serve this call.  The stdio side turns it into an ``isError``
+                tool result with the message; the next request may succeed
+                once the background reconnect finishes.
         """
         if not await self.ensure():
             self._schedule_reconnect()
@@ -389,34 +350,26 @@ class HubConnection:
             self._schedule_reconnect()
             raise _unavailable(self._config, str(exc)) from exc
 
-    async def _call(self, session: Any, name: str, arguments: dict[str, Any]) -> Any:
-        """Run one call, failing as soon as the owning task dies.
+    @staticmethod
+    async def _call(session: Any, name: str, arguments: dict[str, Any]) -> Any:
+        """Run one call on *session*.
 
-        SDK v1 leaves a request waiting when the transport closes without
-        waking it, so the owner task is the signal that the hub is gone.
+        The hub transport is one HTTP request per call, so a hub that dies
+        mid-call fails that request at once; no extra liveness signal is
+        needed.
         """
-        task = asyncio.ensure_future(session.call_tool(name, arguments))
-        try:
-            owner = self._owner
-            if owner is None:
-                return await task
-            await asyncio.wait({task, owner}, return_when=asyncio.FIRST_COMPLETED)
-            if not task.done():
-                raise ShimError("the connection to the hub closed")
-            return task.result()
-        finally:
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+        return await session.call_tool(name, arguments)
 
-    async def call_tool_pair(
-        self, name: str, arguments: Mapping[str, Any] | None
-    ) -> tuple[list[Any], Any]:
-        """Adapt :meth:`call_tool` to ``create_mcp_server``'s handler shape."""
-        result = await self.call_tool(name, arguments)
-        return list(result.content), get_field(
-            result, "structured_content", "structuredContent"
-        )
+    def _is_current(self) -> bool:
+        """Return whether the connected hub is still the one the document names."""
+        try:
+            endpoint = read_live_endpoint(self._config.name)
+        except EndpointError:
+            return False
+        connected = self._endpoint
+        if endpoint is None or connected is None:
+            return False
+        return _endpoint_key(endpoint) == _endpoint_key(connected)
 
     def _discover(self) -> HubEndpoint | None:
         """Return a live, answerable endpoint, or ``None`` for "no hub"."""
@@ -470,35 +423,17 @@ class HubConnection:
         )
 
     async def _connect(self, endpoint: HubEndpoint) -> bool:
-        """Open and initialize one hub session, bounded by the timeout.
-
-        The transport and session are entered in their own long-lived task:
-        the streamable-HTTP transport binds its task group to the task that
-        entered it, so a hub dying would otherwise cancel the caller -- at
-        startup, the whole stdio server.
-        """
-        loop = asyncio.get_running_loop()
-        stop = asyncio.Event()
-        ready: asyncio.Future = loop.create_future()
-        owner = loop.create_task(self._own_session(endpoint, ready, stop))
+        """Open and initialize one hub session, bounded by the timeout."""
         try:
-            session, tools = await asyncio.wait_for(
-                self._owner_ready(owner, ready), self._config.connect_timeout
+            stack, session, tools = await asyncio.wait_for(
+                self._open(endpoint), self._config.connect_timeout
             )
-        except asyncio.CancelledError:
-            stop.set()
-            owner.cancel()
-            raise
         except Exception as exc:
-            stop.set()
-            owner.cancel()
-            await self._settle(owner)
-            self._consume_ready(ready)
             logger.warning(f"hub connect failed: {_describe_exception(exc)}")
             return False
-        self._owner = owner
-        self._stop = stop
+        self._stack = stack
         self._session = session
+        self._endpoint = endpoint
         self._update_tools(tools)
         if (
             self._served is not None
@@ -511,70 +446,16 @@ class HubConnection:
             self._schedule_notify()
         return True
 
-    @staticmethod
-    async def _owner_ready(
-        owner: asyncio.Task, ready: asyncio.Future
-    ) -> tuple[Any, list[Any]]:
-        """Wait for the owning task to publish its session, or to fail."""
-        done, _ = await asyncio.wait(
-            {owner, ready}, return_when=asyncio.FIRST_COMPLETED
-        )
-        if ready in done:
-            return ready.result()
-        if owner.cancelled():
-            raise ShimError("the hub session was cancelled")
-        error = owner.exception()
-        if error is not None:
-            raise error
-        raise ShimError("the hub session ended before it was ready")
-
-    @staticmethod
-    def _consume_ready(ready: asyncio.Future) -> None:
-        """Retrieve a result nobody will read, so no warning is logged."""
-        if ready.done() and not ready.cancelled():
-            ready.exception()
-
-    async def _own_session(
-        self, endpoint: HubEndpoint, ready: asyncio.Future, stop: asyncio.Event
-    ) -> None:
-        """Own the transport and session until *stop* is set.
-
-        Entering and leaving the stack happens in this task, as the SDK's
-        context managers require.
-        """
-        try:
-            stack, session, tools = await self._open(endpoint)
-        except BaseException as exc:
-            if not ready.done():
-                if isinstance(exc, asyncio.CancelledError):
-                    ready.set_exception(ShimError("the hub session was cancelled"))
-                else:
-                    ready.set_exception(exc)
-            return
-        if not ready.done():
-            ready.set_result((session, tools))
-        try:
-            await stop.wait()
-        finally:
-            with contextlib.suppress(BaseException):
-                await stack.aclose()
-
     async def _open(
         self, endpoint: HubEndpoint
     ) -> tuple[AsyncExitStack, Any, list[Any]]:
-        from mcp.client.session import ClientSession
-
         socket = endpoint.socket if endpoint.transport == "unix" else None
         stack = AsyncExitStack()
         try:
-            streams = await stack.enter_async_context(
-                open_hub_transport(endpoint_url(endpoint), socket, self._credential)
-            )
             session = await stack.enter_async_context(
-                ClientSession(streams[0], streams[1])
+                open_hub_client(endpoint_url(endpoint), socket, self._credential)
             )
-            await session.initialize()
-            tools = list((await session.list_tools()).tools)
+            tools = list(await session.list_tools())
         except BaseException:
             await stack.aclose()
             raise
@@ -585,24 +466,18 @@ class HubConnection:
         self._fingerprint = tool_fingerprint(tools)
 
     async def _drop(self) -> None:
-        owner, self._owner = self._owner, None
-        stop, self._stop = self._stop, None
+        stack, self._stack = self._stack, None
         self._session = None
-        if owner is None:
+        self._endpoint = None
+        if stack is None:
             return
-        if stop is not None:
-            stop.set()
-        # The owner closes the transport stack in its own task; wait for it
-        # so a reconnect starts from a clean state.
-        await self._settle(owner)
-
-    @staticmethod
-    async def _settle(task: asyncio.Task) -> None:
-        """Wait for *task*, abandoning it after :data:`CLEANUP_TIMEOUT`."""
-        done, _ = await asyncio.wait({task}, timeout=CLEANUP_TIMEOUT)
-        if not done:
-            task.cancel()
-            await asyncio.wait({task}, timeout=CLEANUP_TIMEOUT)
+        # Closing is bounded: an unresponsive hub must not stall a reconnect.
+        try:
+            await asyncio.wait_for(stack.aclose(), CLEANUP_TIMEOUT)
+        except Exception as exc:
+            logger.warning(
+                f"closing the hub session failed: {_describe_exception(exc)}"
+            )
 
     def _schedule_reconnect(self) -> None:
         if self._closed:
@@ -640,37 +515,100 @@ class HubConnection:
             await self._notifier()
 
 
-def _send_tools_changed(sessions: weakref.WeakSet) -> Notifier:
-    """Build the notifier that tells every connected client the list moved."""
-
-    async def notify() -> None:
-        for session in list(sessions):
-            try:
-                await session.send_tool_list_changed()
-            except Exception as exc:
-                logger.warning(f"tools/list_changed failed: {_as_exception_text(exc)}")
-                sessions.discard(session)
-
-    return notify
-
-
 def _as_exception_text(exc: BaseException) -> str:
     return str(exc) or exc.__class__.__name__
 
 
-def build_server(connection: HubConnection, sessions: weakref.WeakSet) -> Any:
-    """Build the stdio-side MCP server that proxies to the hub."""
-    return create_mcp_server(
-        name="toolregistry-hub-shim",
-        list_tools_handler=connection.list_tools,
-        call_tool_handler=connection.call_tool_pair,
-        session_tracker=sessions,
+def _endpoint_key(endpoint: HubEndpoint) -> tuple[Any, ...]:
+    """Identify one running hub: a restarted hub never shares this key."""
+    return (
+        endpoint.pid,
+        endpoint.started_at,
+        endpoint.transport,
+        endpoint.host,
+        endpoint.port,
+        endpoint.socket,
+    )
+
+
+def _tool_wire(tool: Any) -> dict[str, Any]:
+    """Return one hub tool as an MCP wire mapping."""
+    if isinstance(tool, Mapping):
+        return dict(tool)
+    return dict(tool.to_dict())
+
+
+class ShimServer(mcp_server.MCPServer):
+    """The stdio-side MCP dispatcher: it advertises ``tools.listChanged``."""
+
+    def _capabilities(self, *, modern: bool) -> dict[str, Any]:
+        capabilities = super()._capabilities(modern=modern)
+        capabilities.setdefault("tools", {})["listChanged"] = True
+        return capabilities
+
+    async def notify_tools_changed(self) -> None:
+        """Tell every connected client the tool list moved."""
+        notification = {
+            "jsonrpc": "2.0",
+            "method": "notifications/tools/list_changed",
+        }
+        for session_id, session in list(self._sessions.items()):
+            try:
+                await self.notify_session(session_id, notification, owner=session.owner)
+            except Exception as exc:
+                logger.warning(f"tools/list_changed failed: {_as_exception_text(exc)}")
+
+
+def build_server(connection: HubConnection) -> ShimServer:
+    """Build the stdio-side MCP server that proxies to the hub.
+
+    The server also becomes the connection's notifier, so a changed tool
+    fingerprint after a reconnect reaches the client.
+    """
+
+    async def list_tools(_context: Any, _params: Mapping[str, Any]) -> dict[str, Any]:
+        return {"tools": [_tool_wire(tool) for tool in await connection.list_tools()]}
+
+    async def call_tool(
+        _context: Any, name: str, arguments: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        try:
+            result = await connection.call_tool(name, arguments)
+        except Exception as exc:
+            # A failed call is an ``isError`` tool result carrying the
+            # message, not a protocol error: the client's model can read it.
+            return {
+                "content": [{"type": "text", "text": _as_exception_text(exc)}],
+                "isError": True,
+            }
+        return dict(result.to_dict())
+
+    server = ShimServer(
+        "toolregistry-hub-shim",
         version=__version__,
         instructions=(
             "Tools are served by a local ToolRegistry hub; the shim keeps "
             "this connection alive while the hub restarts."
         ),
+        list_tools=list_tools,
+        call_tool=call_tool,
     )
+    connection.set_notifier(server.notify_tools_changed)
+    return server
+
+
+async def _serve_stdio(server: ShimServer) -> None:
+    """Serve *server* over newline-delimited JSON-RPC on stdin and stdout."""
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader()
+    await loop.connect_read_pipe(
+        lambda: asyncio.StreamReaderProtocol(reader), sys.stdin
+    )
+    transport, protocol = await loop.connect_write_pipe(
+        asyncio.streams.FlowControlMixin, sys.stdout.buffer
+    )
+    writer = asyncio.StreamWriter(transport, protocol, None, loop)
+    await mcp_server.StdioServer(server).serve(reader, writer)
 
 
 async def run_shim(config: ShimConfig) -> int:
@@ -686,25 +624,14 @@ async def run_shim(config: ShimConfig) -> int:
         ShimError: On a protocol-major mismatch, before serving.
     """
     local_hub._require_posix("hub-shim")
-    sessions: weakref.WeakSet = weakref.WeakSet()
     connection = HubConnection(config)
-    connection.set_notifier(_send_tools_changed(sessions))
-    server = build_server(connection, sessions)
-
-    from mcp.server.stdio import stdio_server
-
-    async with stdio_server() as (read_stream, write_stream):
+    server = build_server(connection)
+    try:
         await connection.start()
-        try:
-            await server.run(
-                read_stream,
-                write_stream,
-                server.create_initialization_options(
-                    tools_changed_notification_options()
-                ),
-            )
-        finally:
-            await connection.close()
+        await _serve_stdio(server)
+    finally:
+        await connection.close()
+        await server.aclose()
     return 0
 
 
@@ -718,9 +645,10 @@ __all__ = [
     "HubConnection",
     "ShimConfig",
     "ShimError",
+    "ShimServer",
     "build_server",
     "endpoint_url",
-    "open_hub_transport",
+    "open_hub_client",
     "run_shim",
     "run_stdio",
     "tool_fingerprint",
