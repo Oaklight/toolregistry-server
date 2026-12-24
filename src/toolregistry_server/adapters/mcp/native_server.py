@@ -25,6 +25,7 @@ from ..._vendor_loader import import_vendored_module
 from ...argument_validation import (
     ArgumentValidationError,
 )
+from ...execution import RouteTimeout, execute_route
 from ...isolation import (
     BUSY_ERROR_CODE,
     ClientBusyTimeout,
@@ -48,12 +49,11 @@ from ...session import (
 from ._native_helpers import (
     DEFAULT_TOOLS_LIST_CACHE_SCOPE,
     DEFAULT_TOOLS_LIST_TTL_MS,
-    _execute_tool,
     _json_default,
     _log_attributed_call,
-    _record_outcome,
     _resolve_server_info,
     _serialize_result,
+    make_mcp_prepare,
 )
 
 mcp_server = import_vendored_module("mcp_server", ("httpserver", "jsonrpc", "sse"))
@@ -618,31 +618,6 @@ def _record_denied_call(
     )
 
 
-async def _invoke_tool(
-    route: Any,
-    arguments: dict[str, Any],
-    session_ctx: SessionContext,
-    sessions: SessionManager,
-    registry: Any,
-    principal: Any,
-    client_limiter: ClientLimiter | None,
-) -> tuple[Any, bool, float]:
-    """Execute one tool within the optional per-client concurrency slot."""
-    if client_limiter is None:
-        started = time.monotonic()
-        result = await _execute_tool(route, arguments, session_ctx, sessions, registry)
-        return result, True, started
-    try:
-        async with client_limiter.slot(principal):
-            started = time.monotonic()
-            result = await _execute_tool(
-                route, arguments, session_ctx, sessions, registry
-            )
-            return result, True, started
-    except ClientBusyTimeout as exc:
-        raise _protocol_error(BUSY_ERROR_CODE, str(exc)) from exc
-
-
 def _tool_response(
     route: Any,
     tool_name: str,
@@ -670,6 +645,19 @@ def _validation_error_response(exc: ArgumentValidationError) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
 
 
+def _timeout_error_response(tool_name: str, exc: RouteTimeout) -> dict[str, Any]:
+    """Return the LLM-visible timeout error."""
+    return {
+        "content": [
+            {
+                "type": "text",
+                "text": f"Tool '{tool_name}' timed out after {exc.timeout:g}s",
+            }
+        ],
+        "isError": True,
+    }
+
+
 def _execution_error_response(tool_name: str) -> dict[str, Any]:
     """Return a stable error without leaking handler exception details."""
     logger.error(
@@ -693,6 +681,7 @@ def create_native_mcp_server(
     refuse_operator_token: bool = False,
     client_limiter: ClientLimiter | None = None,
     session_manager: SessionManager | None = None,
+    tool_timeout: float | None = None,
 ) -> NativeMCPServer:
     """Create a native MCP dispatcher backed by a live RouteTable."""
     sessions = session_manager or SessionManager()
@@ -741,60 +730,35 @@ def create_native_mcp_server(
 
         session_ctx = server.session_context(context)
         token = session_context_var.set(session_ctx)
-        outcome = "ok"
-        reason: str | None = None
-        executed = False
-        call_started = started
-        call_result: Any = None
-        call_error: BaseException | None = None
         try:
             try:
-                # Execution starts before awaiting the handler. Assigning the
-                # tuple only after _invoke_tool returns would leave executed
-                # False when the handler raises MCPError and suppress its log.
-                executed = True
-                result, _, call_started = await _invoke_tool(
+                execution = await execute_route(
                     route,
                     arguments,
-                    session_ctx,
-                    sessions,
-                    route_table.registry,
-                    principal,
-                    client_limiter,
+                    registry=route_table.registry,
+                    tool_name=tool_name,
+                    principal=principal,
+                    session_ctx=session_ctx,
+                    sessions=sessions,
+                    limiter=client_limiter,
+                    timeout=tool_timeout,
+                    prepare=make_mcp_prepare(route, route_table.registry),
                 )
-                call_result = result
                 return _tool_response(
-                    route, tool_name, result, principal_resolver, principal
+                    route, tool_name, execution.result, principal_resolver, principal
                 )
             except ArgumentValidationError as exc:
-                outcome = "error"
-                reason = str(exc)
-                call_error = exc
                 return _validation_error_response(exc)
-            except MCPError as exc:
-                outcome = "busy" if exc.code == BUSY_ERROR_CODE else "error"
-                reason = str(exc)
-                call_error = exc
+            except ClientBusyTimeout as exc:
+                raise _protocol_error(BUSY_ERROR_CODE, str(exc)) from exc
+            except MCPError:
                 raise
-            except Exception as exc:
-                outcome = "error"
-                reason = str(exc)
-                call_error = exc
+            except RouteTimeout as exc:
+                return _timeout_error_response(tool_name, exc)
+            except Exception:
                 return _execution_error_response(tool_name)
         finally:
             session_context_var.reset(token)
-            _log_attributed_call(tool_name, principal, outcome, started, reason=reason)
-            _record_outcome(
-                route_table.registry,
-                tool_name,
-                arguments,
-                principal,
-                outcome,
-                executed=executed,
-                result=call_result,
-                error=call_error,
-                duration_ms=(time.monotonic() - call_started) * 1000,
-            )
 
     server = NativeMCPServer(
         name,

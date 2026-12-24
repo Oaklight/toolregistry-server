@@ -1,0 +1,254 @@
+"""Tests for the shared ``execute_route`` entry (MCP and OpenAPI frontends)."""
+
+import asyncio
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+from types import SimpleNamespace
+
+import pytest
+from toolregistry import ExecutionContext, ToolRegistry
+
+from toolregistry_server import RouteTable
+from toolregistry_server.adapters.openapi.server_app import create_httpserver_app
+from toolregistry_server.execution import RouteTimeout, execute_route
+from toolregistry_server.isolation import ClientBusyTimeout, ClientLimiter
+
+
+class _Log:
+    def __init__(self):
+        self.entries = []
+
+    def add(self, entry):
+        self.entries.append(entry)
+
+
+class _Registry:
+    def __init__(self):
+        self.log = _Log()
+
+    def get_execution_log(self):
+        return self.log
+
+
+def _route(handler, *, is_async=False):
+    return SimpleNamespace(
+        handler=handler,
+        handler_factory=None,
+        is_async=is_async,
+        tool_name="t",
+        tool=None,
+    )
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_sync_handler_runs_off_the_loop_thread():
+    seen = {}
+
+    def handler(x):
+        seen["thread"] = threading.current_thread().name
+        return x + 1
+
+    out = run(execute_route(_route(handler), {"x": 1}, registry=_Registry()))
+    assert out.result == 2
+    assert seen["thread"].startswith("trs-tool")
+
+
+def test_async_handler_is_awaited():
+    async def handler(x):
+        return x * 2
+
+    out = run(
+        execute_route(_route(handler, is_async=True), {"x": 4}, registry=_Registry())
+    )
+    assert out.result == 8
+
+
+def test_context_injected_and_client_ctx_stripped():
+    got = {}
+
+    def handler(x, _ctx=None):
+        got["ctx"] = _ctx
+        return x
+
+    run(execute_route(_route(handler), {"x": 1, "_ctx": "spoof"}, registry=_Registry()))
+    assert isinstance(got["ctx"], ExecutionContext)
+
+
+def test_plain_handler_gets_no_ctx():
+    def handler(x):
+        return x
+
+    assert (
+        run(
+            execute_route(_route(handler), {"x": 1, "_ctx": 1}, registry=_Registry())
+        ).result
+        == 1
+    )
+
+
+def test_prepare_runs_inside_and_errors_are_logged():
+    registry = _Registry()
+
+    def prepare(handler, arguments, needs_session):
+        raise ValueError("bad")
+
+    with pytest.raises(ValueError):
+        run(execute_route(_route(lambda: 1), {}, registry=registry, prepare=prepare))
+    assert registry.log.entries[0].status.value == "error"
+
+
+def test_busy_client_never_runs_the_handler():
+    registry = _Registry()
+    ran = []
+    limiter = ClientLimiter(1, 0.05)
+
+    async def scenario():
+        release = asyncio.Event()
+
+        async def slow():
+            await release.wait()
+
+        async def quick():
+            ran.append(1)
+
+        first = asyncio.ensure_future(
+            execute_route(
+                _route(slow, is_async=True), {}, registry=registry, limiter=limiter
+            )
+        )
+        await asyncio.sleep(0.02)
+        with pytest.raises(ClientBusyTimeout):
+            await execute_route(
+                _route(quick, is_async=True), {}, registry=registry, limiter=limiter
+            )
+        release.set()
+        await first
+
+    run(scenario())
+    assert ran == []
+    outcomes = [e.metadata.get("outcome") for e in registry.log.entries]
+    assert "busy" in outcomes
+
+
+def test_timeout_cancels_the_context_of_a_sync_tool():
+    state = {}
+
+    def handler(_ctx=None):
+        for _ in range(100):
+            if _ctx.cancelled:
+                state["cancelled"] = True
+                return
+            time.sleep(0.02)
+
+    with pytest.raises(RouteTimeout):
+        run(execute_route(_route(handler), {}, registry=_Registry(), timeout=0.1))
+    time.sleep(0.3)
+    assert state.get("cancelled") is True
+
+
+def test_tool_raised_timeout_is_not_a_route_timeout():
+    def handler():
+        raise TimeoutError("upstream")
+
+    with pytest.raises(TimeoutError):
+        run(execute_route(_route(handler), {}, registry=_Registry(), timeout=5))
+
+
+# -- OpenAPI frontend, over a real socket ----------------------------------
+
+
+def ctx_tool(_ctx: ExecutionContext) -> str:
+    """Report whether the server injected a context."""
+    return "ctx" if isinstance(_ctx, ExecutionContext) else "none"
+
+
+def nap(seconds: float) -> str:
+    """Sleep for *seconds*."""
+    time.sleep(seconds)
+    return "done"
+
+
+@pytest.fixture(autouse=True)
+def _no_signal_handlers(monkeypatch):
+    loops = [asyncio.BaseEventLoop]
+    unix = getattr(asyncio, "unix_events", None)
+    if unix is not None:
+        loops.append(unix._UnixSelectorEventLoop)
+    for cls in loops:
+        monkeypatch.setattr(cls, "add_signal_handler", lambda *a, **k: None)
+
+
+def _serve(**kwargs):
+    registry = ToolRegistry()
+    registry.register(ctx_tool)
+    registry.register(nap)
+    table = RouteTable(registry)
+    table.refresh_all()
+    app = create_httpserver_app(table, **kwargs)
+    thread = threading.Thread(
+        target=app.run, kwargs={"host": "127.0.0.1", "port": 0}, daemon=True
+    )
+    thread.start()
+    for _ in range(100):
+        if getattr(app, "port", None):
+            return app, f"http://127.0.0.1:{app.port}", table
+        time.sleep(0.05)
+    raise RuntimeError("server did not start")
+
+
+def _post(url, path, payload):
+    req = urllib.request.Request(
+        url + path,
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as err:
+        return err.code, err.read()
+
+
+def test_openapi_hides_ctx_from_schema_and_injects_it():
+    app, url, table = _serve()
+    try:
+        route = table.get_route("ctx_tool")
+        assert "_ctx" not in json.dumps(route.served_parameters_schema)
+        status, body = _post(url, route.path, {})
+        assert status == 200 and json.loads(body) == "ctx"
+    finally:
+        app.shutdown()
+
+
+def test_openapi_tool_timeout_is_504():
+    app, url, table = _serve(tool_timeout=0.1)
+    try:
+        status, _ = _post(url, table.get_route("nap").path, {"seconds": 1})
+        assert status == 504
+    finally:
+        app.shutdown()
+
+
+def test_openapi_busy_client_is_429():
+    app, url, table = _serve(client_limiter=ClientLimiter(1, 0.1))
+    path = table.get_route("nap").path
+    try:
+        results = []
+        first = threading.Thread(
+            target=lambda: results.append(_post(url, path, {"seconds": 0.6})[0])
+        )
+        first.start()
+        time.sleep(0.15)
+        status, _ = _post(url, path, {"seconds": 0})
+        first.join()
+        assert status == 429
+        assert results == [200]
+    finally:
+        app.shutdown()

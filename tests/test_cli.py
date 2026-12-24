@@ -222,6 +222,9 @@ class TestMain:
             regex_budget=0.25,
             strict_spec_regex=False,
             execution_log=None,
+            client_concurrency=8,
+            concurrency_timeout=30.0,
+            tool_timeout=None,
             config_reload=False,
             write_config=True,
         )
@@ -254,6 +257,9 @@ class TestMain:
             regex_budget=0.25,
             strict_spec_regex=False,
             execution_log=None,
+            client_concurrency=8,
+            concurrency_timeout=30.0,
+            tool_timeout=None,
             config_reload=False,
             write_config=True,
         )
@@ -300,6 +306,7 @@ class TestMain:
             client_concurrency=8,
             concurrency_timeout=30.0,
             execution_log=None,
+            tool_timeout=None,
             config_reload=False,
             write_config=True,
         )
@@ -386,6 +393,7 @@ class TestMain:
             client_concurrency=8,
             concurrency_timeout=30.0,
             execution_log=None,
+            tool_timeout=None,
             config_reload=False,
             write_config=True,
         )

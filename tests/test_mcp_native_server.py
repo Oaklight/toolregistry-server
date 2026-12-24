@@ -706,9 +706,11 @@ async def test_busy_limiter_records_busy_reason_and_call_error(monkeypatch):
     table.registry.enable_logging()
     records: list[dict[str, Any]] = []
     monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.native_server._log_attributed_call",
-        lambda tool, principal, outcome, started, *, reason=None: records.append(
-            {"outcome": outcome, "reason": reason}
+        "toolregistry_server.execution.logger",
+        SimpleNamespace(
+            info=lambda message, **fields: records.append(
+                {"outcome": fields["outcome"], "reason": fields["reason"]}
+            )
         ),
     )
     try:
@@ -723,7 +725,7 @@ async def test_busy_limiter_records_busy_reason_and_call_error(monkeypatch):
         [entry] = table.registry.get_execution_log().get_entries()
         assert entry.metadata["outcome"] == "busy"
         assert entry.error == response["error"]["message"]
-        assert entry.exception_type == "MCPError"
+        assert entry.exception_type == "ClientBusyTimeout"
         assert records == [{"outcome": "busy", "reason": entry.error}]
         assert server.session_manager.active_session_count == 0
     finally:
@@ -743,9 +745,11 @@ async def test_execution_mcp_error_records_error_reason_and_call_error(monkeypat
     server = create_native_mcp_server(table)
     records: list[dict[str, Any]] = []
     monkeypatch.setattr(
-        "toolregistry_server.adapters.mcp.native_server._log_attributed_call",
-        lambda tool, principal, outcome, started, *, reason=None: records.append(
-            {"outcome": outcome, "reason": reason}
+        "toolregistry_server.execution.logger",
+        SimpleNamespace(
+            info=lambda message, **fields: records.append(
+                {"outcome": fields["outcome"], "reason": fields["reason"]}
+            )
         ),
     )
     try:
