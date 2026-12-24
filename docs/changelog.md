@@ -22,6 +22,10 @@
 - **内置日志标签页的筛选**：`GET /api/logs` 与 `/api/logs/stats` 支持 `outcome`、`key_id`、`key_label`、`since`、`until`，条目带 `principal`。日志页新增“主体”列，并在未启用执行日志时给出提示。
 - **网关面板样式**：扩展页面使用面板的设计令牌、分组三列表单（控件高 36px）和紧凑的表内按钮。
 
+### 修复
+
+- **拒绝请求体的排空**：可解析且超过上限的声明式 `Content-Length` 上传现在会在现有两秒超时内排空声明的剩余请求体，不再因超过配置上限的倍数而直接拒绝排空。Chunked 拒绝会排空至完整帧与 trailer 边界。超出 Python 整数转换限制的声明会立即拒绝，不转换、不排空；在此记录的残余边界继续上传可能收到连接重置。
+
 ### 移除
 
 - **ASGI 网关依赖与模块**：FastAPI/Starlette/Uvicorn 网关后端与 `gateway/openapi_asgi.py` 已移除。现有的 `openapi` 与 `gateway` extras 仅保留以便继续接受显式安装这些 extra 的命令，它们不安装服务器包。

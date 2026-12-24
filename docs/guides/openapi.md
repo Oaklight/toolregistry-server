@@ -214,6 +214,8 @@ OpenAPIAdapter(route_table, max_body_size=4 * 1024 * 1024)
 
 该值必须是正整数：CLI 在解析参数时拒绝零或负数，`OpenAPIAdapter` 会抛出 `ValueError`。超过上限的请求在这两种服务路径上都返回 HTTP `413`，响应体为 JSON `{"detail": "Request body too large"}`。
 
+对于可解析的声明式 `Content-Length`，服务器在拒绝后会排空声明的剩余请求体，总耗时最多两秒，因此客户端可以完成上传并读取 `413`。Chunked 拒绝会按 HTTP 帧排空至 trailer 结束，并受相同超时与 chunked 字节预算限制。有效十进制数字超过 4300 位的声明超出 Python 的整数转换限制。服务器会立即拒绝，不转换该值，也不排空未知长度的剩余请求体；在此边界继续上传可能收到连接重置。
+
 ## 来自 spec 的正则
 
 代理的 OpenAPI 工具会发布上游文档里的 `pattern` 与 `patternProperties`。Python 的 `re` 没有超时，schema 提供的表达式可能灾难性回溯。
