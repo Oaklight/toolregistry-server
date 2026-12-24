@@ -622,9 +622,13 @@ def _mcp_entries(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     import asyncio
 
-    from toolregistry.integrations.mcp.client import MCPClient
-
+    from .._optional import MissingOptionalDependency, import_mcp_client
     from ._core_api import AsyncRuntime, qualified_tool_name
+
+    try:
+        MCPClient = import_mcp_client()
+    except MissingOptionalDependency as exc:
+        raise SourceError(str(exc)) from exc
 
     transport = _mcp_transport(payload)
     headers = _request_headers(payload)
@@ -865,6 +869,12 @@ def _register_mcp_source(
     selected: list[str] | None,
     namespace: str | None,
 ) -> None:
+    from .._optional import MissingOptionalDependency, import_mcp_client
+
+    try:
+        import_mcp_client()
+    except MissingOptionalDependency as exc:
+        raise SourceError(str(exc)) from exc
     kwargs: dict[str, Any] = {"source": "mcp", "namespace": namespace or False}
     if data.get("allow_private_hosts") is True:
         kwargs["allow_private_hosts"] = True

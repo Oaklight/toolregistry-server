@@ -227,6 +227,45 @@ class TestSourcePreview:
         assert status == 400
         assert "Unsupported source kind" in data["message"]
 
+    def test_mcp_preview_without_the_sdk_is_a_clear_400(
+        self, server, monkeypatch
+    ) -> None:
+        import sys
+
+        # Simulate a missing official SDK: Core's MCP client cannot import.
+        monkeypatch.setitem(sys.modules, "mcp", None)
+        for name in [
+            m for m in sys.modules if m.startswith("toolregistry.integrations.mcp")
+        ]:
+            monkeypatch.delitem(sys.modules, name)
+        status, data = server.request(
+            "/api/sources/preview",
+            "POST",
+            {"kind": "mcp", "url": "http://127.0.0.1:9/mcp"},
+        )
+
+        assert status == 400
+        assert "toolregistry-server[mcp-sdk]" in data["message"]
+
+    def test_mcp_register_without_the_sdk_is_a_clear_400(
+        self, server, monkeypatch
+    ) -> None:
+        import sys
+
+        monkeypatch.setitem(sys.modules, "mcp", None)
+        for name in [
+            m for m in sys.modules if m.startswith("toolregistry.integrations.mcp")
+        ]:
+            monkeypatch.delitem(sys.modules, name)
+        status, data = server.request(
+            "/api/sources/register",
+            "POST",
+            {"kind": "mcp", "url": "http://127.0.0.1:9/mcp"},
+        )
+
+        assert status == 400
+        assert "toolregistry-server[mcp-sdk]" in data["message"]
+
     def test_mcp_preview_requires_a_transport(self, server) -> None:
         # Core's MCP client integration imports the official SDK.
         pytest.importorskip("mcp")

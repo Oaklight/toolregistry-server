@@ -32,12 +32,12 @@ keywords = [
     "agentic-ai",
     "toolregistry",
 ]
-# Core 0.22.1 is the floor: it hides `_ctx` from tool schemas and injects the
-# execution context on every entry point.  The server imports the post-layout
-# module paths
-# (`toolregistry.tools.*`, `toolregistry.transport.*`, `toolregistry.executor.*`),
-# uses `ToolConfig.tool_parameters`, and relies on the gateway admin contract.
-dependencies = ["toolregistry>=0.22.1,<1.0.0"]
+# Core 0.22.2 is the floor.  0.22.1 hides `_ctx` from tool schemas and injects
+# the execution context on every entry point, and the server relies on that.
+# The server also imports the post-layout module paths (`toolregistry.tools.*`,
+# `toolregistry.transport.*`, `toolregistry.executor.*`), uses
+# `ToolConfig.tool_parameters`, and relies on the gateway admin contract.
+dependencies = ["toolregistry>=0.22.2,<1.0.0"]
 
 [project.optional-dependencies]
 # The standalone ``openapi`` command runs on the vendored httpserver, and its
