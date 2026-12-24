@@ -1499,6 +1499,8 @@ def test_the_revalidator_thread_runs_a_pass_then_stops(monkeypatch, tmp_path):
 
 def test_the_default_probe_presents_the_resolved_header(monkeypatch):
     """The probe opens a throwaway session carrying the token and static headers."""
+    # Core's MCP client integration imports the official SDK.
+    pytest.importorskip("mcp")
     from toolregistry.integrations.mcp import client as client_module
 
     from toolregistry_server.source_manager import _probe_mcp_credential
