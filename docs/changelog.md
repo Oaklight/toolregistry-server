@@ -6,6 +6,8 @@
 
 ## [未发布]
 
+## [0.10.0] - 2026-12-23
+
 ### 变更
 
 - **原生 zerodep 网关**：`GatewayAdapter` 与独立 HTTP 服务器现在只使用内置 zerodep `httpserver` 与原生 MCP 传输。FastAPI/Starlette/Uvicorn 网关后端与 `gateway/openapi_asgi.py` 已移除；网关 `--backend` 只接受 `httpserver`。
