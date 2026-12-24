@@ -6,6 +6,20 @@
 
 ## [未发布]
 
+### 变更
+
+- **运行时不再使用官方 MCP SDK**：所有 MCP 路径都运行在内置的 zerodep `mcp_server` 与 `mcp` 模块上，包括 `hub-shim`（stdio 服务端与连接 hub 的客户端，支持 TCP 与 Unix socket）。移除 `adapters/mcp/adapter.py`、`token_verifier.py` 和 `_compat.py`。`route_table_to_mcp_server`、`MCPAdapter` 以及 `run_stdio` / `run_sse` / `run_streamable_http` 的签名不变。
+- **extras**：`mcp`、`openapi`、`gateway` 和 `all` 均为空的兼容 extra，不安装任何第三方包。新增 `mcp-sdk` extra，为需要的用户安装官方 `mcp>=1.22,<3`；SDK 仅用于互操作测试。Core 自带的 MCP 客户端（`register(..., source="mcp")`、管理面板的“注册 MCP 源”预览）仍需要 SDK，使用 MCP 源时请安装 `toolregistry-server[mcp-sdk]`。
+- **Core 下限提高到 `toolregistry>=0.22.1,<1.0.0`**：0.22.1 会在工具 schema 中隐藏 `_ctx`，并在所有入口注入执行上下文。
+- **共享执行入口**：原生 MCP 与 OpenAPI HTTP 都通过 `toolregistry_server.execution.execute_route` 执行工具：统一的单客户端并发槽位、`_session` 与 Core `_ctx` 注入、一条执行日志与带身份的 `tool call` 日志。同步工具现在运行在专用工作线程池，而不是事件循环中。忙碌调用的日志条目以 `ClientBusyTimeout` 作为异常类型。
+- **OpenAPI 并发限制与超时**：独立的 `openapi` 命令和网关的 OpenAPI 前端现在执行单客户端并发限制（默认 8 个并发、等待 30 秒后返回 `429`），可用 `--client-concurrency` 与 `--concurrency-timeout` 调整。`--tool-timeout 秒数`（`mcp` 命令同样支持）限制单次调用时长：OpenAPI 返回 `504`，MCP 返回错误结果。超时的同步工具会继续占用其工作线程直到返回，并通过其 `ExecutionContext` 收到停止请求。
+
+### 新增
+
+- **原生 `hub-shim`**：在真实 stdio 上对接真实本地 hub，TCP 与 Unix socket 均做了端到端测试。shim 以现代协议连接 hub，将 hub 响应限制为 128 MiB，并在每次调用前检查 hub 端点，以便重新发现重启后的 hub。
+- **SDK 互操作测试**：在独立的 CI 任务中（`mcp` 1.x 与 2.x），通过 stdio 与 streamable HTTP 对原生服务器运行；主测试矩阵不安装 SDK。
+- **内置 zerodep 更新**：`httpclient` 0.9.0 与 `mcp` 0.5.0 新增 Unix domain socket（`uds=`）支持；`sse` 0.4.3。
+
 ## [0.10.0] - 2026-12-23
 
 ### 变更
