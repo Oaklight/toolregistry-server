@@ -1429,7 +1429,7 @@ def _capture_mcp_adapter_log(monkeypatch):
         TimeStamper,
         add_log_level,
     )
-    from toolregistry_server.adapters.mcp import adapter as adapter_module
+    from toolregistry_server.adapters.mcp import _native_helpers as adapter_module
 
     stream = StringIO()
     log = BoundLogger(

@@ -749,7 +749,11 @@ def create_native_mcp_server(
         call_error: BaseException | None = None
         try:
             try:
-                result, executed, call_started = await _invoke_tool(
+                # Execution starts before awaiting the handler. Assigning the
+                # tuple only after _invoke_tool returns would leave executed
+                # False when the handler raises MCPError and suppress its log.
+                executed = True
+                result, _, call_started = await _invoke_tool(
                     route,
                     arguments,
                     session_ctx,
