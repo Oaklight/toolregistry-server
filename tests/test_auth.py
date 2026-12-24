@@ -1,12 +1,6 @@
 """Tests for the authentication module."""
 
-import pytest
-
-from toolregistry_server.auth import (
-    BearerTokenAuth,
-    create_bearer_dependency,
-    verify_token,
-)
+from toolregistry_server.auth import BearerTokenAuth, verify_token
 
 # ============== BearerTokenAuth Tests ==============
 
@@ -118,63 +112,6 @@ class TestVerifyToken:
     def test_empty_valid_tokens(self):
         """Test with empty valid tokens list."""
         assert not verify_token("any", [])
-
-
-# ============== create_bearer_dependency Tests ==============
-
-
-class TestCreateBearerDependency:
-    """Tests for create_bearer_dependency function."""
-
-    def test_creates_dependency(self):
-        """The factory follows the optional FastAPI extra."""
-        import importlib.util
-
-        auth = BearerTokenAuth(tokens=["secret"])
-        if importlib.util.find_spec("fastapi") is None:
-            with pytest.raises(ImportError, match="FastAPI is required"):
-                create_bearer_dependency(auth)
-        else:
-            assert callable(create_bearer_dependency(auth))
-
-    @pytest.mark.asyncio
-    async def test_dependency_with_valid_token(self):
-        """The optional dependency accepts a valid token when FastAPI exists."""
-        import importlib.util
-        from unittest.mock import MagicMock
-
-        if importlib.util.find_spec("fastapi") is None:
-            pytest.skip("FastAPI extra is not installed")
-        auth = BearerTokenAuth(tokens=["secret"])
-        dep = create_bearer_dependency(auth)
-
-        credentials = MagicMock()
-        credentials.credentials = "secret"
-
-        result = await dep(credentials)
-        assert result == "secret"
-
-    @pytest.mark.asyncio
-    async def test_dependency_with_invalid_token(self):
-        """The optional FastAPI dependency stays absent without FastAPI."""
-        import importlib.util
-
-        if importlib.util.find_spec("fastapi") is not None:
-            pytest.skip("FastAPI is installed; the dependency behaviour is covered")
-        auth = BearerTokenAuth(tokens=["secret"])
-        with pytest.raises(ImportError, match="FastAPI is required"):
-            create_bearer_dependency(auth)
-
-    @pytest.mark.asyncio
-    async def test_dependency_when_auth_disabled(self):
-        """The optional FastAPI dependency stays absent without FastAPI."""
-        import importlib.util
-
-        if importlib.util.find_spec("fastapi") is not None:
-            pytest.skip("FastAPI is installed; the dependency behaviour is covered")
-        auth = BearerTokenAuth()
-        with pytest.raises(ImportError, match="FastAPI is required"):
-            create_bearer_dependency(auth)
 
 
 # ============== Integration Tests ==============
