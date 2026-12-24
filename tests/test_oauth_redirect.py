@@ -17,15 +17,12 @@ import time
 import urllib.error
 import urllib.request
 
-import httpx
 import pytest
-from fastapi.testclient import TestClient
 from toolregistry import ToolRegistry
 
 from toolregistry_server import RouteTable
 from toolregistry_server.adapters.openapi.server_app import create_httpserver_app
 from toolregistry_server.gateway import GatewayAdapter
-from toolregistry_server.gateway.openapi_asgi import create_openapi_app
 from toolregistry_server.oauth.redirect import (
     OAUTH2_REDIRECT_HTML,
     OAUTH2_REDIRECT_PATH,
@@ -104,14 +101,13 @@ class TestHttpserverBackend:
 
 
 class TestGatewayBackend:
-    def test_the_asgi_frontend_serves_the_page_before_its_auth_wrapper(self):
-        gateway = GatewayAdapter.create(_table(), tokens=["secret"], backend="fastapi")
-        transport = httpx.ASGITransport(app=gateway.app)
+    def test_the_native_frontend_serves_the_page_before_auth(self):
+        from tests.native_gateway_client import native_gateway_client
+
+        gateway = GatewayAdapter.create(_table(), tokens=["secret"])
 
         async def run():
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as client:
+            async with native_gateway_client(gateway) as client:
                 return await client.get("/openapi" + OAUTH2_REDIRECT_PATH)
 
         response = asyncio.run(run())
@@ -119,14 +115,13 @@ class TestGatewayBackend:
         assert response.status_code == 200
         assert response.text == oauth2_redirect_html()
 
-    def test_the_asgi_docs_page_names_the_mounted_redirect_url(self):
-        gateway = GatewayAdapter.create(_table(), tokens=["secret"], backend="fastapi")
-        transport = httpx.ASGITransport(app=gateway.app)
+    def test_the_native_docs_page_uses_relative_redirect_url(self):
+        from tests.native_gateway_client import native_gateway_client
+
+        gateway = GatewayAdapter.create(_table(), tokens=["secret"])
 
         async def run():
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as client:
+            async with native_gateway_client(gateway) as client:
                 return await client.get(
                     "/openapi/docs", headers={"Authorization": "Bearer secret"}
                 )
@@ -134,21 +129,16 @@ class TestGatewayBackend:
         response = asyncio.run(run())
 
         assert response.status_code == 200
-        assert (
-            "oauth2RedirectUrl: window.location.origin + "
-            "'/openapi/oauth2-redirect.html'"
-        ) in response.text
-        assert "url: '/openapi/openapi.json'" in response.text
+        assert 'oauth2RedirectUrl: "oauth2-redirect.html"' in response.text
 
     def test_the_redirect_page_follows_a_changed_frontend_path(self):
-        gateway = GatewayAdapter.create(_table(), tokens=["secret"], backend="fastapi")
+        from tests.native_gateway_client import native_gateway_client
+
+        gateway = GatewayAdapter.create(_table(), tokens=["secret"])
         gateway.update_frontend("openapi", path="/rest")
-        transport = httpx.ASGITransport(app=gateway.app)
 
         async def run():
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://test"
-            ) as client:
+            async with native_gateway_client(gateway) as client:
                 page = await client.get(
                     "/rest/docs", headers={"Authorization": "Bearer secret"}
                 )
@@ -158,20 +148,25 @@ class TestGatewayBackend:
         page, redirect = asyncio.run(run())
 
         assert page.status_code == 200
-        assert "'/rest/oauth2-redirect.html'" in page.text
+        # The native page uses a relative redirect target, so the browser
+        # resolves it against the current frontend path.
+        assert 'oauth2RedirectUrl: "oauth2-redirect.html"' in page.text
         assert redirect.status_code == 200
         assert redirect.text == oauth2_redirect_html()
 
 
-class TestDirectAsgiApp:
-    def test_create_openapi_app_serves_the_route_when_unauthenticated(self):
-        client = TestClient(create_openapi_app(_table()))
+class TestDirectNativeApp:
+    def test_create_httpserver_app_serves_the_route_when_unauthenticated(self):
+        app = create_httpserver_app(_table())
+        url = _serve(app)
+        try:
+            status, body = _get(url + OAUTH2_REDIRECT_PATH)
+        finally:
+            app.shutdown()
 
-        response = client.get(OAUTH2_REDIRECT_PATH)
-
-        assert response.status_code == 200
-        assert response.text == oauth2_redirect_html()
-        assert "swaggerUIRedirectOauth2" in response.text
+        assert status == 200
+        assert body.decode("utf-8") == oauth2_redirect_html()
+        assert "swaggerUIRedirectOauth2" in body.decode("utf-8")
 
 
 # ---------------------------------------------------------------------------

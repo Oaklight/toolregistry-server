@@ -8,11 +8,8 @@ before connecting and expect parseable JSON responses.
 
 import httpx
 import pytest
-from starlette.applications import Starlette
-from starlette.requests import Request
-from starlette.responses import PlainTextResponse
-from starlette.routing import Route
 
+from toolregistry_server._vendor.httpserver import App, Response
 from toolregistry_server.adapters.mcp.server import _make_http_exception_handlers
 
 # Paths that Claude Code probes for OAuth discovery
@@ -26,16 +23,30 @@ OAUTH_PROBE_PATHS = [
 ]
 
 
-def _make_stub_app() -> Starlette:
-    """Create a minimal Starlette app with JSON error handlers and a stub route."""
+def _make_stub_app() -> App:
+    """Create a minimal native app with JSON error handlers and a stub route."""
 
-    async def stub_endpoint(request: Request) -> PlainTextResponse:
-        return PlainTextResponse("ok")
+    async def stub_endpoint(request) -> Response:
+        return Response("ok", content_type="text/plain")
 
-    return Starlette(
-        routes=[Route("/mcp", endpoint=stub_endpoint, methods=["GET", "POST"])],
-        exception_handlers=_make_http_exception_handlers(),
-    )
+    app = App()
+    app.route("/mcp", methods=["GET", "POST"])(stub_endpoint)
+    for status, handler in _make_http_exception_handlers().items():
+        app.errorhandler(status)(handler)
+    return app
+
+
+async def _serve_app(app: App):
+    """Serve *app* on an ephemeral loopback port."""
+    import asyncio
+
+    task = asyncio.create_task(app.serve("127.0.0.1", 0))
+    for _ in range(200):
+        if getattr(app, "port", None):
+            return task, f"http://127.0.0.1:{app.port}"
+        await asyncio.sleep(0.01)
+    task.cancel()
+    raise RuntimeError("native app did not start")
 
 
 class TestMakeHttpExceptionHandlers:
@@ -60,14 +71,19 @@ class TestStreamableHttpJsonErrors:
     def app(self):
         return _make_stub_app()
 
+    async def _request(self, app, path, method="GET"):
+        task, base = await _serve_app(app)
+        try:
+            async with httpx.AsyncClient(base_url=base) as client:
+                return await client.request(method, path)
+        finally:
+            app.shutdown()
+            await task
+
     @pytest.mark.parametrize("path", OAUTH_PROBE_PATHS)
     @pytest.mark.anyio
     async def test_oauth_probe_returns_json_404(self, app, path):
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
-        ) as client:
-            response = await client.get(path)
+        response = await self._request(app, path)
 
         assert response.status_code == 404
         assert "application/json" in response.headers.get("content-type", "")
@@ -81,11 +97,7 @@ class TestStreamableHttpJsonErrors:
 
     @pytest.mark.anyio
     async def test_arbitrary_unknown_path_returns_json_404(self, app):
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
-        ) as client:
-            response = await client.get("/nonexistent")
+        response = await self._request(app, "/nonexistent")
 
         assert response.status_code == 404
         body = response.json()
@@ -93,11 +105,7 @@ class TestStreamableHttpJsonErrors:
 
     @pytest.mark.anyio
     async def test_wrong_method_returns_json_405(self, app):
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
-        ) as client:
-            response = await client.delete("/mcp")
+        response = await self._request(app, "/mcp", method="DELETE")
 
         assert response.status_code == 405
         assert "application/json" in response.headers.get("content-type", "")
@@ -106,11 +114,7 @@ class TestStreamableHttpJsonErrors:
 
     @pytest.mark.anyio
     async def test_valid_route_still_works(self, app):
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
-        ) as client:
-            response = await client.get("/mcp")
+        response = await self._request(app, "/mcp")
 
         assert response.status_code == 200
         assert response.text == "ok"
@@ -190,20 +194,20 @@ class TestResolvePublicUrl:
 class TestBuildSseApp:
     """The extracted SSE app builder keeps both mounting modes working."""
 
-    def test_standalone_routes_match_the_public_path(self):
+    def test_native_routes_are_mounted_at_the_root(self):
+        from toolregistry import ToolRegistry
+        from toolregistry_server.adapters.mcp.native_server import (
+            create_native_mcp_server,
+        )
+
+        from tests.native_test_client import create_native_test_client  # noqa: F401
+        from toolregistry_server import RouteTable
         from toolregistry_server.adapters.mcp.server import build_sse_app
 
-        app = build_sse_app(object(), path="/events")
+        registry = ToolRegistry()
+        registry.register(lambda: "ok", name="ping")
+        server = create_native_mcp_server(RouteTable(registry))
+        app = build_sse_app(server, path="/events")
 
-        paths = {route.path for route in app.routes}
-        assert "/events" in paths
-        assert "/events/messages" in paths
-
-    def test_gateway_routes_are_relative(self):
-        from toolregistry_server.adapters.mcp.server import build_sse_app
-
-        app = build_sse_app(object(), path="/events", route_path="/")
-
-        paths = {route.path for route in app.routes}
-        assert "/" in paths
-        assert "/messages" in paths
+        paths = {route.pattern.pattern for route in app._internal._routes}
+        assert any("messages" in path for path in paths)

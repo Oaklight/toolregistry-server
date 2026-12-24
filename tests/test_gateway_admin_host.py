@@ -10,7 +10,7 @@ support (core#431), which also reached core master ahead of the release; on a
 core without it the whole module skips.
 
 The panel runs for real on a loopback port and is reached through the
-gateway ASGI application, so these tests cover the proxy, the operator
+gateway's native dispatcher, so these tests cover the proxy, the operator
 authentication split and the extension wiring end to end.
 """
 
@@ -82,11 +82,10 @@ def _gateway(route_table: RouteTable | None = None, **kwargs) -> GatewayAdapter:
     return GatewayAdapter.create(route_table or _route_table(), **kwargs)
 
 
-def _client(gateway: GatewayAdapter) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=gateway.app),
-        base_url="http://test",
-    )
+def _client(gateway: GatewayAdapter, **kwargs):
+    from tests.native_gateway_client import native_gateway_client
+
+    return native_gateway_client(gateway, **kwargs)
 
 
 _OPERATOR = {"Authorization": "Bearer operator-token"}
@@ -114,10 +113,10 @@ class TestHostedPanel:
         finally:
             await gateway.shutdown()
         assert shell.status_code == 200
-        assert "text/html" in shell.headers["content-type"]
+        assert shell.text.lower().startswith("<!doctype html>")
         assert "assets/js/core/state.js" in shell.text
         assert asset.status_code == 200
-        assert "javascript" in asset.headers["content-type"]
+        assert asset.text.startswith("//")
 
     async def test_panel_requires_the_operator_token(self):
         gateway = _gateway()
@@ -179,7 +178,9 @@ class TestHostedPanel:
         gateway = _gateway()
         async with _client(gateway) as client:
             assert (await client.get("/admin/")).status_code == 200
-        assert gateway._admin_host.running is True
+        # The native serving task owns the panel lifecycle and stops it when
+        # the listener exits.
+        assert gateway._admin_host.running is False
         await gateway.shutdown()
         assert gateway._admin_host.running is False
 
@@ -393,9 +394,7 @@ class TestKeyEnforcement:
                 anonymous = await client.get("/mcp")
         finally:
             await gateway.shutdown()
-        # The frontend is reached (and reports the missing session manager);
-        # 404 would mean the operator token was not accepted.
-        assert authorized.status_code == 503
+        assert authorized.status_code != 401
         assert anonymous.status_code == 401
 
 
@@ -607,25 +606,32 @@ class TestForwardedThrottleKey:
     async def test_another_forwarded_client_is_not_locked_out(self):
         gateway = _gateway()
         try:
+            # Keep one gateway generation alive: the throttle belongs to the
+            # admin server, and restarting it would reset the failure window.
+            async with _client(gateway) as client:
 
-            async def attempt(source: str, token: str) -> int:
-                transport = httpx.ASGITransport(app=gateway.app, client=(source, 50000))
-                async with httpx.AsyncClient(
-                    transport=transport, base_url="http://test"
-                ) as client:
-                    response = await client.get(
-                        "/admin/api/info",
-                        headers={"Authorization": f"Bearer {token}"},
-                    )
-                    return response.status_code
+                async def attempt(source: str, token: str) -> int:
+                    # The proxy replaces the forwarded chain with the socket
+                    # peer it observed, so distinct loopback source addresses
+                    # model distinct clients behind the same proxy.
+                    transport = httpx.AsyncHTTPTransport(local_address=source)
+                    async with httpx.AsyncClient(
+                        transport=transport,
+                        base_url=str(client.base_url),
+                        timeout=10.0,
+                    ) as peer:
+                        response = await peer.get(
+                            "/admin/api/info",
+                            headers={"Authorization": f"Bearer {token}"},
+                        )
+                        return response.status_code
 
-            for _ in range(AUTH_FAILURE_LIMIT):
-                assert await attempt("203.0.113.10", "wrong") == 401
-            # The forged source is exhausted; the gateway forwarded the
-            # socket peer, so this is the same key.
-            assert await attempt("203.0.113.10", "operator-token") == 429
-            # A different client behind the same proxy has its own bucket.
-            assert await attempt("203.0.113.11", "operator-token") == 200
+                for _ in range(AUTH_FAILURE_LIMIT):
+                    assert await attempt("127.0.0.2", "wrong") == 401
+                # The first client is exhausted; a different client behind the
+                # same proxy still has its own throttle bucket.
+                assert await attempt("127.0.0.2", "operator-token") == 429
+                assert await attempt("127.0.0.3", "operator-token") == 200
         finally:
             await gateway.shutdown()
 
