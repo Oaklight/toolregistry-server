@@ -126,7 +126,7 @@ jobs:
         # A hang under this SDK leg must fail fast and name the last test.
         run: >-
           timeout 300 python -m pytest tests/interop
-          tests/test_hub_shim.py tests/test_oauth_upstream_wiring.py -v
+          tests/test_hub_shim_stdio.py tests/test_oauth_upstream_wiring.py -v
 
   # Forward-compatibility canary: run the OpenAPI suites against core's
   # master branch, which is ahead of the released floor pinned in

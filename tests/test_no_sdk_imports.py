@@ -17,14 +17,8 @@ import pytest
 
 _SRC = Path(__file__).resolve().parents[1] / "src"
 
-#: Modules that still import the SDK on purpose.  ``gateway.shim`` builds its
-#: stdio proxy on the SDK until it is rewritten on the native transport, and
-#: ``_compat`` exists only for it.
-#: TODO(mcp-sdk-removal): empty this set when the shim rewrite lands.
-_SDK_BACKED_MODULES = {
-    "toolregistry_server.gateway.shim",
-    "toolregistry_server.adapters.mcp._compat",
-}
+#: Modules that import the SDK on purpose.  None: the runtime is SDK-free.
+_SDK_BACKED_MODULES: set[str] = set()
 
 _PRELUDE = f"""
 import sys
