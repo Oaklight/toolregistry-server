@@ -78,4 +78,4 @@ def test_server_declares_core_022_floor() -> None:
         re.MULTILINE,
     )
     assert match is not None, "toolregistry dependency declaration not found"
-    assert match.group(1) == "0.22.0,<1.0.0"
+    assert match.group(1) == "0.22.1,<1.0.0"
