@@ -629,6 +629,29 @@ class TestALostConnection:
         finally:
             await connection.close()
 
+    async def test_a_hub_json_rpc_error_keeps_the_session_open(self, monkeypatch):
+        connection = shim.HubConnection(_config())
+        error = shim.mcp_client.MCPJSONRPCError(
+            shim.mcp_client.JSONRPCError(code=-32000, message="client busy")
+        )
+
+        async def refused(_name, _arguments):
+            raise error
+
+        try:
+            await self._connected(
+                connection, monkeypatch, SimpleNamespace(call_tool=refused)
+            )
+
+            with pytest.raises(shim.MCPError) as excinfo:
+                await connection.call_tool("add", {})
+
+            assert excinfo.value.code == -32000
+            assert "client busy" in str(excinfo.value)
+            assert connection.connected is True
+        finally:
+            await connection.close()
+
     async def test_a_hub_that_exited_is_dropped_before_the_call(self, monkeypatch):
         connection = shim.HubConnection(_config())
         called = []
