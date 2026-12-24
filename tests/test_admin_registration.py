@@ -228,6 +228,8 @@ class TestSourcePreview:
         assert "Unsupported source kind" in data["message"]
 
     def test_mcp_preview_requires_a_transport(self, server) -> None:
+        # Core's MCP client integration imports the official SDK.
+        pytest.importorskip("mcp")
         status, data = server.request("/api/sources/preview", "POST", {"kind": "mcp"})
 
         assert status == 400
