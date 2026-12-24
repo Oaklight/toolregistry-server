@@ -523,8 +523,9 @@ def _probe_mcp_credential(source: MCPSource, headers: Mapping[str, str]) -> None
     """
     import asyncio
 
-    from toolregistry.integrations.mcp.client import MCPClient
+    from ._optional import import_mcp_client
 
+    MCPClient = import_mcp_client()
     merged = {**dict(source.headers or {}), **dict(headers)}
 
     async def _run() -> None:
