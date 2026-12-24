@@ -27,7 +27,6 @@ from toolregistry_server._vendor.structlog import (
     add_log_level,
 )
 from toolregistry_server.adapters.openapi.server_app import create_httpserver_app
-from toolregistry_server.gateway.openapi_asgi import create_openapi_app
 from toolregistry_server.regex_guard import SpecPatternError
 from toolregistry_server.registry_builder import register_openapi_source
 
@@ -101,15 +100,7 @@ def build_table(parameters: dict, name: str = "regex_tool") -> RouteTable:
     return table
 
 
-def call_fastapi(table: RouteTable, path: str, payload: dict, **kwargs):
-    from fastapi.testclient import TestClient
-
-    client = TestClient(create_openapi_app(table, **kwargs))
-    response = client.post(path, json=payload)
-    return response.status_code, response.headers.get("content-type"), response.content
-
-
-def call_httpserver(table: RouteTable, path: str, payload: dict, **kwargs):
+def call_native(table: RouteTable, path: str, payload: dict, **kwargs):
     app = create_httpserver_app(table, **kwargs)
     threading.Thread(
         target=app.run, kwargs={"host": "127.0.0.1", "port": 0}, daemon=True
@@ -150,7 +141,7 @@ def _capture_adapter_logs(monkeypatch) -> StringIO:
     return stream
 
 
-_BACKENDS = (call_fastapi, call_httpserver)
+_BACKENDS = (call_native,)
 
 _PATTERN_SCHEMA = {
     "type": "object",
@@ -165,7 +156,7 @@ _PATTERN_PROPERTIES_SCHEMA = {
 }
 
 
-@pytest.mark.parametrize("call", _BACKENDS, ids=["fastapi", "httpserver"])
+@pytest.mark.parametrize("call", _BACKENDS, ids=["native"])
 def test_valid_pattern_is_enforced(fake_regex, call):
     fake_regex()
     table = build_table(_PATTERN_SCHEMA)
@@ -179,7 +170,7 @@ def test_valid_pattern_is_enforced(fake_regex, call):
     assert json.loads(body)["detail"][0]["loc"] == ["body", "q"]
 
 
-@pytest.mark.parametrize("call", _BACKENDS, ids=["fastapi", "httpserver"])
+@pytest.mark.parametrize("call", _BACKENDS, ids=["native"])
 def test_zero_timeout_restores_ignoring_spec_patterns(fake_regex, call):
     fake_regex()
     table = build_table(_PATTERN_SCHEMA)
@@ -189,7 +180,7 @@ def test_zero_timeout_restores_ignoring_spec_patterns(fake_regex, call):
     assert status == 200
 
 
-@pytest.mark.parametrize("call", _BACKENDS, ids=["fastapi", "httpserver"])
+@pytest.mark.parametrize("call", _BACKENDS, ids=["native"])
 def test_timeout_is_a_generic_500(fake_regex, call, monkeypatch):
     stream = _capture_adapter_logs(monkeypatch)
     fake_regex(timeout=True)
@@ -225,14 +216,14 @@ def test_budget_exhaustion_logs_the_bounds(fake_regex, monkeypatch):
     table = build_table(_PATTERN_SCHEMA)
     path = table.get_route("regex_tool").path
 
-    status, _, body = call_fastapi(table, path, {"q": "abc"})
+    status, _, body = call_native(table, path, {"q": "abc"})
 
     assert status == 500
     assert json.loads(body)["detail"] == "Tool 'regex_tool' validation timed out"
     assert "250 ms" in stream.getvalue()
 
 
-@pytest.mark.parametrize("call", _BACKENDS, ids=["fastapi", "httpserver"])
+@pytest.mark.parametrize("call", _BACKENDS, ids=["native"])
 def test_invalid_pattern_is_a_generic_500(fake_regex, call):
     fake_regex(invalid=True)
     table = build_table(_PATTERN_SCHEMA)
@@ -250,14 +241,14 @@ def test_pattern_properties_calls_are_probe_plus_pairs(fake_regex):
     table = build_table(_PATTERN_PROPERTIES_SCHEMA)
     path = table.get_route("regex_tool").path
 
-    status, _, _ = call_fastapi(table, path, {"x-a": 1, "x-b": 2})
+    status, _, _ = call_native(table, path, {"x-a": 1, "x-b": 2})
 
     assert status == 200
     # One probe for the pattern itself, then one call per key.
     assert [text for _, text, _ in module.calls] == ["", "x-a", "x-b"]
 
 
-@pytest.mark.parametrize("call", _BACKENDS, ids=["fastapi", "httpserver"])
+@pytest.mark.parametrize("call", _BACKENDS, ids=["native"])
 def test_installed_regex_does_not_relax_additional_properties(fake_regex, call):
     """The fallback relaxes ``additionalProperties``; bounded validation does not."""
     fake_regex()
@@ -277,26 +268,22 @@ def test_installed_regex_does_not_relax_additional_properties(fake_regex, call):
         assert status == 422
 
 
-def test_both_backends_agree_on_the_timeout_envelope(fake_regex):
+def test_native_timeout_envelope(fake_regex):
     fake_regex(timeout=True)
     table = build_table(_PATTERN_SCHEMA)
     path = table.get_route("regex_tool").path
 
-    fastapi = call_fastapi(table, path, {"q": "abc"})
-    httpserver = call_httpserver(table, path, {"q": "abc"})
+    status, content_type, body = call_native(table, path, {"q": "abc"})
 
-    assert fastapi[0] == httpserver[0] == 500
-    assert fastapi[2] == httpserver[2]
-    assert fastapi[1].startswith("application/json")
-    assert httpserver[1].startswith("application/json")
+    assert status == 500
+    assert json.loads(body) == {"detail": "Tool 'regex_tool' validation timed out"}
+    assert content_type.startswith("application/json")
 
 
 def test_negative_timeout_is_rejected_at_construction(fake_regex):
     fake_regex()
     table = build_table(_PATTERN_SCHEMA)
 
-    with pytest.raises(ValueError, match="regex_timeout"):
-        create_openapi_app(table, regex_timeout=-0.1)
     with pytest.raises(ValueError, match="regex_timeout"):
         create_httpserver_app(table, regex_timeout=-0.1)
 

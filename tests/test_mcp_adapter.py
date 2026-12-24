@@ -9,17 +9,16 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from mcp.server.lowlevel import Server
 from mcp.types import INVALID_PARAMS
 from toolregistry.tools.tool import Tool
 
+from tests.native_test_client import create_native_test_client as create_test_client
 from toolregistry_server import RouteEntry, RouteTable
 from toolregistry_server.adapters.mcp import route_table_to_mcp_server
 from toolregistry_server.adapters.mcp._compat import (
     MCP_VERSION,
     CompatProxy,
     McpErrorClass,
-    create_test_client,
     get_field,
 )
 
@@ -189,9 +188,9 @@ class TestRouteTableToMcpServer:
     """Tests for route_table_to_mcp_server() basic creation."""
 
     def test_returns_server_instance(self, route_table_with_tools: RouteTable) -> None:
-        """Verify that route_table_to_mcp_server returns an mcp Server instance."""
+        """Verify that route_table_to_mcp_server returns a native MCP server."""
         server = route_table_to_mcp_server(route_table_with_tools)
-        assert isinstance(server, Server)
+        assert hasattr(server, "handle_message")
 
     def test_server_has_correct_name(self, route_table_with_tools: RouteTable) -> None:
         """Verify the server name is set correctly."""
@@ -1021,9 +1020,9 @@ class TestResultSerialization:
         server = route_table_to_mcp_server(route_table)
 
         # Simulate core library recognizing "audio" before adapter does.
-        # Patch on the adapter module where it was imported at module level.
+        # The native adapter resolves the helper from the core module.
         with patch(
-            "toolregistry_server.adapters.mcp.adapter.is_content_block_list",
+            "toolregistry.llm.content_blocks.is_content_block_list",
             return_value=True,
         ):
             async with create_test_client(server) as client:
@@ -1223,7 +1222,7 @@ class TestExceptionHandling:
         """A DSN in the exception stays out of the client text and in the log."""
         from unittest.mock import patch
 
-        from toolregistry_server.adapters.mcp import adapter as adapter_module
+        from toolregistry_server.adapters.mcp import native_server as adapter_module
 
         def leaky_tool() -> str:
             """Raise an error carrying a database DSN."""

@@ -4,6 +4,7 @@ Covers issue #68: schema_hash/last_refreshed_at on RouteEntry and /tools,
 GET /events SSE endpoint, and MCP tools/list_changed notification.
 """
 
+import asyncio
 import dataclasses
 
 import pytest
@@ -11,8 +12,7 @@ from toolregistry import ToolRegistry
 from toolregistry.tools.tool import Tool
 
 from toolregistry_server import RouteEntry, RouteTable
-from toolregistry_server.adapters.mcp._compat import get_field
-from toolregistry_server.gateway.openapi_asgi import create_openapi_app
+from toolregistry_server.adapters.openapi.server_app import create_httpserver_app
 
 # ============== Fixtures ==============
 
@@ -123,7 +123,7 @@ class TestToolsEndpointSchemaFingerprint:
 
     def test_tools_response_includes_schema_hash_when_present(self):
         """When a tool has schema_hash set, /tools should include it."""
-        from fastapi.testclient import TestClient
+        from tests.native_test_client import _request
 
         reg = ToolRegistry()
 
@@ -144,12 +144,9 @@ class TestToolsEndpointSchemaFingerprint:
         reg._tools["greet"] = new_tool
 
         rt = RouteTable(reg)
-        app = create_openapi_app(rt)
-        client = TestClient(app)
-
-        response = client.get("/tools")
-        assert response.status_code == 200
-        data = response.json()
+        app = create_httpserver_app(rt)
+        status, data = _request(app, "/tools")
+        assert status == 200
 
         tool_info = next(t for t in data["tools"] if t["name"] == "greet")
         assert tool_info["schema_hash"] == "deadbeef"
@@ -157,14 +154,11 @@ class TestToolsEndpointSchemaFingerprint:
 
     def test_tools_response_omits_empty_schema_hash(self, route_table: RouteTable):
         """When schema_hash is empty, it should be omitted from /tools."""
-        from fastapi.testclient import TestClient
+        from tests.native_test_client import _request
 
-        app = create_openapi_app(route_table)
-        client = TestClient(app)
-
-        response = client.get("/tools")
-        assert response.status_code == 200
-        data = response.json()
+        app = create_httpserver_app(route_table)
+        status, data = _request(app, "/tools")
+        assert status == 200
 
         for tool_info in data["tools"]:
             # Empty schema_hash should not appear in the response
@@ -182,9 +176,9 @@ class TestSSEEventsEndpoint:
 
     def test_events_endpoint_exists(self, route_table: RouteTable):
         """The /events endpoint should be registered on the app."""
-        app = create_openapi_app(route_table)
-        paths = [getattr(r, "path", None) for r in app.routes]
-        assert "/events" in paths
+        app = create_httpserver_app(route_table)
+        paths = {entry.pattern.pattern for entry in app._routes}
+        assert any("events" in path for path in paths)
 
     def test_events_listener_pushes_to_queues(self, route_table: RouteTable):
         """Disabling a tool should push an SSE-formatted event to all queues.
@@ -192,21 +186,13 @@ class TestSSEEventsEndpoint:
         We test the mechanism by verifying the listener is registered and
         does not crash when triggered.
         """
-        from fastapi import FastAPI
-
-        from toolregistry_server.gateway.openapi_asgi import add_events_endpoint
-
-        app = FastAPI()
-        add_events_endpoint(app, route_table)
-
-        # The listener is now registered on route_table.
+        # The listener is registered on route_table.
         initial_version = route_table.version
         route_table.disable("add", reason="testing")
         assert route_table.version > initial_version
 
-    def test_events_sse_queue_receives_messages(self):
-        """Internal SSE queue should receive messages when changes happen."""
-
+    async def test_events_sse_queue_receives_messages(self):
+        """A route change reaches the native SSE subscriber queue."""
         reg = ToolRegistry()
 
         @reg.register
@@ -215,24 +201,35 @@ class TestSSEEventsEndpoint:
             return f"Hello, {name}!"
 
         rt = RouteTable(reg)
+        app = create_httpserver_app(rt)
+        endpoint = next(
+            route.handler
+            for route in app._routes
+            if route.pattern.pattern == "^/events$"
+        )
+        subscribers = next(
+            cell.cell_contents
+            for cell in endpoint.__closure__
+            if isinstance(cell.cell_contents, set)
+        )
+        queue: asyncio.Queue[str] = asyncio.Queue(maxsize=64)
+        subscriber = (queue, asyncio.get_running_loop(), None)
+        subscribers.add(subscriber)
+        try:
+            rt.disable("hello", reason="test")
+            await asyncio.sleep(0)
+            message = queue.get_nowait()
+            assert "event: tool_change" in message
+            assert '"event": "disable"' in message
+        finally:
+            subscribers.discard(subscriber)
+            await app._run_shutdown_hooks()
 
-        from fastapi import FastAPI
-
-        from toolregistry_server.gateway.openapi_asgi import add_events_endpoint
-
-        app = FastAPI()
-        add_events_endpoint(app, rt)
-
-        events_received: list[tuple[str, str]] = []
-
-        def spy(tool_name: str, event: str) -> None:
-            events_received.append((tool_name, event))
-
-        rt.add_listener(spy)
-        rt.disable("hello", reason="test")
-
-        assert len(events_received) == 1
-        assert events_received[0] == ("hello", "disable")
+        assert subscriber not in subscribers
+        assert all(
+            listener not in rt._listeners
+            for listener in getattr(app, "_shutdown_handlers", [])
+        )
 
 
 # ============== MCP tools_changed capability ==============
@@ -265,15 +262,15 @@ class TestMCPToolsChangedCapability:
         rt = RouteTable(reg)
         server = route_table_to_mcp_server(rt)
 
-        init_opts = server.create_initialization_options()
-        caps = init_opts.capabilities
-        assert caps.tools is not None
-        assert get_field(caps.tools, "list_changed", "listChanged") is True
+        caps = server.capabilities
+        assert caps["tools"]["listChanged"] is True
 
     async def test_mcp_session_tracker_captures_sessions(self):
         """The session_tracker set should capture sessions during list_tools."""
+        from tests.native_test_client import (
+            create_native_test_client as create_test_client,
+        )
         from toolregistry_server.adapters.mcp import route_table_to_mcp_server
-        from toolregistry_server.adapters.mcp._compat import create_test_client
 
         reg = ToolRegistry()
 

@@ -20,14 +20,13 @@ from typing import Any
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi.testclient import TestClient
 from toolregistry import ToolRegistry
 
+from tests.native_test_client import (
+    create_native_test_client as create_test_client,
+)
 from toolregistry_server import RouteTable
-from toolregistry_server.adapters.mcp._compat import create_test_client
 from toolregistry_server.adapters.openapi.server_app import create_httpserver_app
-from toolregistry_server.auth import create_scoped_bearer_dependency
-from toolregistry_server.gateway.openapi_asgi import create_openapi_app
 from toolregistry_server.isolation import (
     ClientBusyTimeout,
     ClientLimiter,
@@ -132,15 +131,80 @@ def _bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def _fastapi_client(table: RouteTable, resolver: OAuthResolver) -> TestClient:
-    from fastapi import Depends
+class _NativeOpenAPIClient:
+    """Synchronous real-socket client over the native OpenAPI app."""
 
-    app = create_openapi_app(
-        table,
-        dependencies=[Depends(create_scoped_bearer_dependency(resolver))],
-        principal_resolver=resolver,
+    def __init__(self, table: RouteTable, resolver: OAuthResolver) -> None:
+        self._app = create_httpserver_app(table, principal_resolver=resolver)
+        self._thread = threading.Thread(
+            target=self._app.run,
+            kwargs={"host": "127.0.0.1", "port": 0},
+            daemon=True,
+        )
+        self._thread.start()
+        for _ in range(200):
+            if getattr(self._app, "port", None):
+                break
+            time.sleep(0.01)
+        if not getattr(self._app, "port", None):
+            raise RuntimeError("native OpenAPI server did not start")
+        self._base = f"http://127.0.0.1:{self._app.port}"
+
+    def close(self) -> None:
+        self._app.shutdown()
+        self._thread.join(timeout=5)
+
+    def get(self, path: str, *, headers: dict[str, str] | None = None):
+        status, payload = _request_json(self._base + path, headers=headers)
+        return _ClientResponse(status, payload)
+
+    def post(
+        self,
+        path: str,
+        *,
+        json: Any = None,
+        headers: dict[str, str] | None = None,
+    ):
+        status, payload = _request_json(
+            self._base + path, payload=json, headers=headers
+        )
+        return _ClientResponse(status, payload)
+
+
+class _ClientResponse:
+    def __init__(self, status_code: int, payload: Any) -> None:
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self) -> Any:
+        return self._payload
+
+
+def _request_json(
+    url: str,
+    *,
+    payload: Any = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, Any]:
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            **(headers or {}),
+            **({"Content-Type": "application/json"} if data is not None else {}),
+        },
+        method="POST" if data is not None else "GET",
     )
-    return TestClient(app)
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read())
+
+
+def _fastapi_client(table: RouteTable, resolver: OAuthResolver) -> _NativeOpenAPIClient:
+    return _NativeOpenAPIClient(table, resolver)
 
 
 @pytest.fixture(autouse=True)
@@ -193,12 +257,9 @@ class TestMcp:
         resolver = _resolver()
         server = route_table_to_mcp_server(table, principal_resolver=resolver)
         token = _token(client_id="alpha-bot", scope="tools:alpha")
-        monkeypatch.setattr(
-            "toolregistry_server.adapters.mcp.adapter._request_authorization",
-            lambda: token,
-        )
-
-        async with create_test_client(server) as client:
+        async with create_test_client(
+            server, headers={"Authorization": f"Bearer {token}"}
+        ) as client:
             result = await client.list_tools()
 
         assert {tool.name for tool in result.tools} == {"alpha-add"}
@@ -209,13 +270,11 @@ class TestMcp:
         table = _table()
         resolver = _resolver()
         token = _token(client_id="alpha-bot", scope="tools:alpha")
-        monkeypatch.setattr(
-            "toolregistry_server.adapters.mcp.adapter._request_authorization",
-            lambda: token,
-        )
         adapter = MCPAdapter(table, principal_resolver=resolver, execution_log=True)
 
-        async with create_test_client(adapter.server) as client:
+        async with create_test_client(
+            adapter.server, headers={"Authorization": f"Bearer {token}"}
+        ) as client:
             try:
                 await client.call_tool("beta-echo", {"text": "hi"})
             except Exception as exc:
@@ -239,13 +298,11 @@ class TestMcp:
         table = _table()
         resolver = _resolver()
         token = _token(client_id="alpha-bot", scope="tools:alpha")
-        monkeypatch.setattr(
-            "toolregistry_server.adapters.mcp.adapter._request_authorization",
-            lambda: token,
-        )
         adapter = MCPAdapter(table, principal_resolver=resolver, execution_log=True)
 
-        async with create_test_client(adapter.server) as client:
+        async with create_test_client(
+            adapter.server, headers={"Authorization": f"Bearer {token}"}
+        ) as client:
             result = await client.call_tool("alpha-add", {"a": 1, "b": 2})
 
         assert result.content[0].text == "3"
@@ -266,10 +323,6 @@ class TestMcp:
         table = _table()
         resolver = _resolver()
         token = _token(client_id="alpha-bot", scope="tools:alpha")
-        monkeypatch.setattr(
-            "toolregistry_server.adapters.mcp.adapter._request_authorization",
-            lambda: token,
-        )
 
         class _BusyLimiter:
             @asynccontextmanager
@@ -282,7 +335,9 @@ class TestMcp:
             table, principal_resolver=resolver, client_limiter=_BusyLimiter()
         )
 
-        async with create_test_client(server) as client:
+        async with create_test_client(
+            server, headers={"Authorization": f"Bearer {token}"}
+        ) as client:
             try:
                 result = await client.call_tool("alpha-add", {"a": 1, "b": 2})
             except McpErrorClass as exc:

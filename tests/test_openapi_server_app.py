@@ -293,14 +293,15 @@ class TestToolRoutes:
 
     def test_validation_http_exception_stays_a_422(self, route_table, monkeypatch):
         """A 422 raised in the worker thread keeps its detail envelope."""
-        from fastapi import HTTPException
-
         import toolregistry_server.adapters.openapi.server_app as server_app
+        from toolregistry_server.adapters.openapi.adapter import (
+            RequestValidationError,
+        )
 
         def rejecting_validate(route, payload, **_kwargs):
-            raise HTTPException(
-                status_code=422,
-                detail=[
+            raise RequestValidationError(
+                422,
+                [
                     {
                         "loc": ["body", "a"],
                         "msg": "rejected in the worker thread",

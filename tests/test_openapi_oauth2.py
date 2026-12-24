@@ -12,15 +12,12 @@ import time
 import urllib.request
 from urllib.parse import urlparse
 
-import httpx
 import pytest
-from fastapi.testclient import TestClient
 from toolregistry import ToolRegistry
 
 from toolregistry_server import RouteTable
 from toolregistry_server.adapters.openapi.server_app import create_httpserver_app
 from toolregistry_server.gateway import GatewayAdapter
-from toolregistry_server.gateway.openapi_asgi import create_openapi_app
 from toolregistry_server.keystore import PrincipalResolver
 from toolregistry_server.oauth import OAuthSettings, OpenAPIAuth
 
@@ -269,15 +266,10 @@ class TestEndpointDiscovery:
 
 
 class TestGatewayPaths:
-    def test_the_asgi_document_carries_the_scheme(self):
-        app = create_openapi_app(
-            _table(),
-            openapi_auth=OpenAPIAuth(
-                _settings(scopes_supported=("openid",)), bearer_accepted=False
-            ),
+    def test_the_native_document_carries_the_scheme(self):
+        document = _document(
+            OpenAPIAuth(_settings(scopes_supported=("openid",)), bearer_accepted=False)
         )
-
-        document = TestClient(app).get("/openapi.json").json()
 
         assert _oauth2(document)["flows"]["authorizationCode"]["tokenUrl"] == TOKEN
         assert document["security"] == [{"OAuth2": []}]
@@ -288,10 +280,9 @@ class TestGatewayPaths:
             tokens=["secret"],
             oauth=_settings(scopes_supported=("openid",)),
         )
-        transport = httpx.ASGITransport(app=gateway.app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
-        ) as client:
+        from tests.native_gateway_client import native_gateway_client
+
+        async with native_gateway_client(gateway) as client:
             response = await client.get(
                 "/openapi/openapi.json", headers={"Authorization": "Bearer secret"}
             )

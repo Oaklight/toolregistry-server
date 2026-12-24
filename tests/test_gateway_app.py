@@ -1,9 +1,7 @@
-"""Integration tests for the gateway ASGI application."""
+"""Integration tests for the native multi-frontend gateway."""
 
 import asyncio
-import contextlib
 
-import httpx
 import pytest
 from toolregistry import ToolRegistry
 
@@ -27,11 +25,10 @@ def _gateway(**kwargs):
     return GatewayAdapter.create(_route_table(), **kwargs)
 
 
-def _client(gateway):
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=gateway.app),
-        base_url="http://test",
-    )
+def _client(gateway, **kwargs):
+    from tests.native_gateway_client import native_gateway_client
+
+    return native_gateway_client(gateway, **kwargs)
 
 
 class TestListFrontends:
@@ -140,12 +137,13 @@ class TestPerRequestEnableFlag:
             gateway.update_frontend("mcp", enabled=True)
             enabled = await client.get("/mcp")
         assert disabled.status_code == 404
-        # The session manager is not started in this test, so the request
-        # reaches the frontend and it reports that fact.  A 404 here would
-        # mean the enable flag was not re-evaluated.
-        assert enabled.status_code == 503
-        assert "not running" in enabled.json()["detail"]
-        assert gateway._session_manager is None
+        assert "disabled" in disabled.json()["detail"]
+        # The enabled transport answers with its own JSON-RPC error.  The
+        # gateway's disabled-frontend 404 would mean the flag was not
+        # re-evaluated.
+        assert enabled.status_code == 404
+        assert enabled.json()["error"]["message"] == "Missing or unknown session"
+        assert gateway._mcp_transport is not None
 
     async def test_admin_is_disabled_by_default(self):
         gateway = _gateway()
@@ -178,7 +176,7 @@ class TestSharedAuth:
 
     async def test_openapi_requires_a_token(self):
         gateway = _gateway(tokens=["secret"], host="127.0.0.1", port=9000)
-        async with _client(gateway) as client:
+        async with _client(gateway, preserve_advertised_address=True) as client:
             missing = await client.get("/openapi/tools")
             invalid = await client.get(
                 "/openapi/tools",
@@ -201,7 +199,7 @@ class TestSharedAuth:
     async def test_the_challenge_tracks_the_mcp_path(self):
         gateway = _gateway(tokens=["secret"], host="127.0.0.1", port=9000)
         gateway.update_frontend("mcp", path="/rpc")
-        async with _client(gateway) as client:
+        async with _client(gateway, preserve_advertised_address=True) as client:
             response = await client.get("/rpc")
         assert response.status_code == 401
         assert (
@@ -212,8 +210,8 @@ class TestSharedAuth:
     async def test_the_challenge_omits_metadata_on_a_socket_without_a_url(self):
         """A UDS hub publishes no PRM, so it advertises no URL either."""
         gateway = _gateway(tokens=["secret"], host="127.0.0.1", port=9000)
-        gateway._socket_path = "/tmp/hub.sock"
-        async with _client(gateway) as client:
+        async with _client(gateway, preserve_advertised_address=True) as client:
+            gateway._socket_path = "/tmp/hub.sock"
             response = await client.get("/mcp")
         assert response.status_code == 401
         assert response.headers["www-authenticate"] == "Bearer"
@@ -228,7 +226,7 @@ class TestSharedAuth:
 
     async def test_metadata_is_served_without_a_token(self):
         gateway = _gateway(tokens=["secret"], host="127.0.0.1", port=9000)
-        async with _client(gateway) as client:
+        async with _client(gateway, preserve_advertised_address=True) as client:
             response = await client.get("/.well-known/oauth-protected-resource/mcp")
         assert response.status_code == 200
         body = response.json()
@@ -252,7 +250,7 @@ class TestSharedAuth:
                 jwks_uri="https://idp.example.com/realms/dev/jwks",
             ),
         )
-        async with _client(gateway) as client:
+        async with _client(gateway, preserve_advertised_address=True) as client:
             response = await client.get("/.well-known/oauth-protected-resource/mcp")
         assert response.status_code == 200
         body = response.json()
@@ -277,7 +275,7 @@ class TestSharedAuth:
                 scopes_supported=("openid", "profile", "email", "offline_access"),
             ),
         )
-        async with _client(gateway) as client:
+        async with _client(gateway, preserve_advertised_address=True) as client:
             response = await client.get("/.well-known/oauth-protected-resource/mcp")
         assert response.status_code == 200
         assert response.json()["scopes_supported"] == [
@@ -290,7 +288,7 @@ class TestSharedAuth:
     async def test_metadata_follows_the_current_mcp_path(self):
         gateway = _gateway(tokens=["secret"], host="127.0.0.1", port=9000)
         gateway.update_frontend("mcp", path="/rpc")
-        async with _client(gateway) as client:
+        async with _client(gateway, preserve_advertised_address=True) as client:
             old = await client.get("/.well-known/oauth-protected-resource/mcp")
             new = await client.get("/.well-known/oauth-protected-resource/rpc")
         assert old.status_code == 404
@@ -313,8 +311,8 @@ class TestSharedAuth:
     async def test_metadata_is_omitted_on_a_unix_socket_without_a_server_url(self):
         """A UDS hub has no TCP address to advertise (#145)."""
         gateway = _gateway(tokens=["secret"], host="127.0.0.1", port=9000)
-        gateway._socket_path = "/tmp/hub.sock"
-        async with _client(gateway) as client:
+        async with _client(gateway, preserve_advertised_address=True) as client:
+            gateway._socket_path = "/tmp/hub.sock"
             response = await client.get("/.well-known/oauth-protected-resource/mcp")
         assert response.status_code == 404
 
@@ -325,8 +323,8 @@ class TestSharedAuth:
             port=9000,
             server_url="http://127.0.0.1:9000/mcp",
         )
-        gateway._socket_path = "/tmp/hub.sock"
-        async with _client(gateway) as client:
+        async with _client(gateway, preserve_advertised_address=True) as client:
+            gateway._socket_path = "/tmp/hub.sock"
             response = await client.get("/.well-known/oauth-protected-resource/mcp")
         assert response.status_code == 200
         assert response.json()["resource"] == "http://127.0.0.1:9000/mcp"
@@ -358,93 +356,72 @@ class TestActivityCounts:
 
 
 class TestBackendSelection:
-    """Only the ASGI backend can mount multiple frontends."""
+    """The gateway is native-only after the migration."""
 
-    def test_httpserver_rejects_multiple_frontends(self):
-        with pytest.raises(ValueError, match="ASGI backend") as exc_info:
-            _gateway(backend="httpserver")
-        assert "fastapi" in str(exc_info.value)
+    def test_the_default_backend_is_httpserver(self):
+        gateway = _gateway()
+        assert gateway._backend == "httpserver"
+        assert [item["name"] for item in gateway.list_frontends()] == [
+            "openapi",
+            "mcp",
+            "sse",
+            "admin",
+        ]
 
-    def test_httpserver_rejects_an_openapi_path_override(self):
-        """httpserver serves at the listener root, so a mount path is a lie."""
-        with pytest.raises(ValueError, match="listener root") as exc_info:
-            _gateway(
-                backend="httpserver",
-                openapi_path="/api",
-                mcp_enabled=False,
-                sse_enabled=False,
-            )
-        assert "/api" in str(exc_info.value)
+    def test_the_removed_asgi_backend_is_rejected(self):
+        with pytest.raises(ValueError, match="httpserver"):
+            _gateway(backend="fastapi")
 
-    def test_httpserver_allows_openapi_only(self):
-        gateway = _gateway(
-            backend="httpserver",
-            openapi_enabled=True,
-            mcp_enabled=False,
-            sse_enabled=False,
-        )
-        assert gateway.list_frontends()[0]["enabled"] is True
-        assert gateway.list_frontends()[1]["enabled"] is False
-        assert gateway.list_frontends()[2]["enabled"] is False
+    def test_native_serves_all_frontends_by_default(self):
+        gateway = _gateway()
+        assert [item["name"] for item in gateway.list_frontends()] == [
+            "openapi",
+            "mcp",
+            "sse",
+            "admin",
+        ]
+        assert [
+            item["name"] for item in gateway.list_frontends() if item["enabled"]
+        ] == [
+            "openapi",
+            "mcp",
+            "sse",
+        ]
 
-    def test_httpserver_rejects_enabling_mcp_at_runtime(self):
-        gateway = _gateway(
-            backend="httpserver",
-            openapi_enabled=True,
-            mcp_enabled=False,
-            sse_enabled=False,
-        )
-        with pytest.raises(ValueError, match="only the openapi"):
-            gateway.update_frontend("mcp", enabled=True)
+    def test_native_can_enable_and_disable_mcp(self):
+        gateway = _gateway()
+        assert gateway.update_frontend("mcp", enabled=False)["enabled"] is False
+        assert gateway.update_frontend("mcp", enabled=True)["enabled"] is True
 
-    def test_httpserver_cannot_disable_openapi_at_runtime(self):
-        gateway = _gateway(
-            backend="httpserver",
-            openapi_enabled=True,
-            mcp_enabled=False,
-            sse_enabled=False,
-        )
-        with pytest.raises(ValueError, match="cannot disable"):
-            gateway.update_frontend("openapi", enabled=False)
+    def test_native_can_disable_openapi_at_runtime(self):
+        gateway = _gateway()
+        assert gateway.update_frontend("openapi", enabled=False)["enabled"] is False
 
 
-class TestHttpserverFrontendRecord:
-    """The reported path must be one the listener actually serves."""
+class TestNativeFrontendRecord:
+    """Frontend paths are served by the native dispatcher."""
 
     def _gateway(self):
-        return _gateway(
-            backend="httpserver",
-            openapi_enabled=True,
-            mcp_enabled=False,
-            sse_enabled=False,
-        )
+        return _gateway(openapi_enabled=True, mcp_enabled=False, sse_enabled=False)
 
-    def _serves(self, app, path):
-        # The vendored App has no public route listing, so match the
-        # compiled patterns the request handler dispatches against.
-        return any(entry.pattern.fullmatch(path) for entry in app._routes)
-
-    def test_reports_the_listener_root(self):
+    def test_reports_the_configured_path(self):
         record = self._gateway().list_frontends()[0]
         assert record["name"] == "openapi"
-        assert record["path"] == "/"
-        assert "listener root" in record["note"]
+        assert record["path"] == "/openapi"
 
-    def test_the_reported_path_prefixes_the_served_routes(self):
+    def test_configured_paths_are_distinct(self):
         gateway = self._gateway()
-        prefix = gateway.list_frontends()[0]["path"].rstrip("/")
-        for route in ("/tools", "/openapi.json", "/docs", "/events"):
-            assert self._serves(gateway.app, f"{prefix}{route}"), route
-
-    def test_the_configured_mount_path_is_not_served(self):
-        gateway = self._gateway()
-        assert not self._serves(gateway.app, "/openapi/tools")
+        assert {r["name"]: r["path"] for r in gateway.list_frontends()} == {
+            "openapi": "/openapi",
+            "mcp": "/mcp",
+            "sse": "/sse",
+            "admin": "/admin",
+        }
 
     def test_saving_the_reported_record_is_accepted(self):
         gateway = self._gateway()
-        result = gateway.update_frontend("openapi", path="/", enabled=True)
-        assert result["path"] == "/"
-        assert result["note"] == gateway.list_frontends()[0]["note"]
+        result = gateway.update_frontend("openapi", path="/openapi", enabled=True)
+        assert result["path"] == "/openapi"
         assert result["enabled"] is True
 
 
@@ -456,7 +433,15 @@ class TestSourceManagerCoexistence:
 
         config = tmp_path / "tools.yaml"
         config.write_text("tools: []\n", encoding="utf-8")
-        monkeypatch.setattr(GatewayAdapter, "_build_mcp_server", lambda self: object())
+        from toolregistry_server.adapters.mcp.native_server import (
+            create_native_mcp_server,
+        )
+
+        monkeypatch.setattr(
+            GatewayAdapter,
+            "_build_mcp_server",
+            lambda self: create_native_mcp_server(self._route_table),
+        )
 
         app = App()
         gateway = app.create_gateway(config_path=str(config), tokens=[])
@@ -466,55 +451,18 @@ class TestSourceManagerCoexistence:
         assert app.source_manager.route_table is gateway._route_table
 
 
-class _FakeSessionManager:
-    """Records the lifecycle calls the gateway makes."""
-
-    instances: list["_FakeSessionManager"] = []
-
-    def __init__(self, **kwargs):
-        self.kwargs = kwargs
-        self.started = False
-        self.closed = False
-        type(self).instances.append(self)
-
-    @contextlib.asynccontextmanager
-    async def run(self):
-        self.started = True
-        try:
-            yield
-        finally:
-            self.closed = True
-
-
 class TestSessionManagerLifecycle:
-    """One manager per MCP mount, created at startup and closed at shutdown."""
+    """Native transport startup and shutdown are idempotent."""
 
-    async def test_startup_creates_one_manager_and_shutdown_closes_it(
-        self, monkeypatch
-    ):
-        _FakeSessionManager.instances = []
-        monkeypatch.setattr(
-            "mcp.server.streamable_http_manager.StreamableHTTPSessionManager",
-            _FakeSessionManager,
-        )
+    async def test_startup_and_shutdown_are_idempotent(self):
         gateway = _gateway()
-
         await gateway.startup()
-        assert len(_FakeSessionManager.instances) == 1
-        manager = _FakeSessionManager.instances[0]
-        assert manager.started is True
-
-        # A second startup in the same lifespan must not create another
-        # manager for the one MCP mount.
         await gateway.startup()
-        assert len(_FakeSessionManager.instances) == 1
-
+        assert gateway._mcp_transport is not None
         await gateway.shutdown()
-        assert manager.closed is True
-
-        # Shutdown is idempotent.
+        assert gateway._mcp_transport is not None
         await gateway.shutdown()
-        assert manager.closed is True
+        assert gateway._mcp_transport is not None
 
 
 class TestClientIsolation:
@@ -557,7 +505,7 @@ class TestClientIsolation:
             TimeStamper,
             add_log_level,
         )
-        from toolregistry_server.gateway import app as app_module
+        from toolregistry_server.gateway import native_auth as app_module
 
         stream = StringIO()
         log = BoundLogger(
