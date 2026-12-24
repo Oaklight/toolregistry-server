@@ -5,7 +5,6 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import enum
-import inspect
 import json
 import pathlib
 import time
@@ -16,7 +15,6 @@ from toolregistry.tools.tool import Tool as _Tool
 from ..._vendor.structlog import get_logger
 from ...argument_validation import validate_arguments, validate_deferred_arguments
 from ...isolation import principal_client_id, record_tool_call
-from ...session import SessionContext, SessionManager, should_inject_session
 
 if TYPE_CHECKING:
     from ...route_table import RouteTable
@@ -113,76 +111,27 @@ def _get_mime_type(d: dict) -> str | None:
     return d.get("mimeType", d.get("media_type"))
 
 
-async def _execute_tool(
-    route: Any,
-    arguments: dict,
-    session_ctx: SessionContext | None,
-    session_mgr: SessionManager,
-    registry: Any | None = None,
-) -> Any:
-    """Resolve the handler for a route and execute it with the given arguments.
+def make_mcp_prepare(route: Any, registry: Any | None = None):
+    """Return the MCP argument-preparation hook for ``execute_route``.
 
-    Handles session-scoped handler resolution, parameter validation/coercion
-    via the shared argument validator, optional session injection, and
-    async/sync dispatch.
-
-    Args:
-        route: The RouteEntry for the tool being invoked.
-        arguments: The input arguments for the tool.
-        session_ctx: The current session context, or None.
-        session_mgr: The SessionManager for handler caching.
-        registry: Live registry used to resolve a ``call_deferred`` target.
-
-    Returns:
-        The raw result from the tool handler.
-
-    Raises:
-        ArgumentValidationError: When the arguments fail validation.
+    Validates and coerces parameter types with the shared validator.  MCP
+    clients send every value as a string, so booleans are pre-coerced.  The
+    hook also strips ``toolcall_reason``, which ``get_schema()`` injects when
+    ``think_augment`` is enabled, so clients may still send it.  A tool that
+    receives ``_session`` skips validation: ``_session`` is a required schema
+    field that MCP clients never send, so validation would reject the call.
     """
-    # Resolve handler (possibly session-scoped)
-    handler = route.handler
-    if route.handler_factory and session_ctx:
-        handler = session_mgr.get_session_handler(session_ctx.session_id, route)
 
-    # Validate and coerce parameter types using the Tool's built-in
-    # validator.  Coerces string values to their declared types
-    # (e.g. string "8" → int 8 for MCP clients that send all values
-    # as strings).  Also strips toolcall_reason — tool.parameters is
-    # a clean schema, but get_schema() injects toolcall_reason when
-    # think_augment is enabled, so clients may still send it.
-    needs_session = session_ctx is not None and should_inject_session(handler)
+    def prepare(handler: Any, arguments: dict, needs_session: bool) -> dict:
+        if isinstance(route.tool, _Tool) and not needs_session:
+            arguments = validate_arguments(route, arguments, pre_coerce_bools=True)
+            return validate_deferred_arguments(
+                route, arguments, registry=registry, pre_coerce_bools=True
+            )
+        # Non-Tool objects (mocks) also fall through here.
+        return {k: v for k, v in arguments.items() if k != "toolcall_reason"}
 
-    if isinstance(route.tool, _Tool) and not needs_session:
-        # Shared validation handles model-backed coercion and stripping, proxy
-        # JSON Schema checks, and the deferred target's arguments.  Pre-coerce
-        # string booleans because MCP clients send every value as a string.
-        arguments = validate_arguments(route, arguments, pre_coerce_bools=True)
-        arguments = validate_deferred_arguments(
-            route, arguments, registry=registry, pre_coerce_bools=True
-        )
-    else:
-        # Session-injected tools skip validate_parameters because _session
-        # is a required schema field that MCP clients never send — validation
-        # would reject the missing field.  Session tools must accept string
-        # params or handle coercion internally.
-        # Non-Tool objects (mocks) also fall through here; strip
-        # toolcall_reason manually.
-        arguments = {k: v for k, v in arguments.items() if k != "toolcall_reason"}
-
-    # Inject session if handler requests it
-    if needs_session:
-        arguments["_session"] = session_ctx
-
-    # Execute the tool handler.
-    # Always check for awaitable results: _FunctionToolWrapper.__call__
-    # returns a coroutine when a running event loop is detected, even for
-    # sync functions (is_async=False).
-    if route.is_async:
-        return await handler(**arguments)
-    result = handler(**arguments)
-    if inspect.isawaitable(result):
-        return await result
-    return result
+    return prepare
 
 
 def _resolve_server_info(

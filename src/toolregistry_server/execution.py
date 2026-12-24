@@ -1,0 +1,306 @@
+"""Shared route execution entry for every frontend.
+
+``execute_route`` is the one place that runs a tool handler for a served
+route.  Native MCP, HTTP OpenAPI and the gateway frontends call it, so they
+share the same:
+
+* per-client concurrency slot (:class:`~toolregistry_server.isolation.ClientLimiter`),
+* handler resolution and ``_session`` injection,
+* Core ``ExecutionContext`` injection for tools that declare ``_ctx``,
+* thread offload for synchronous handlers, so a blocking tool cannot stall
+  the event loop,
+* optional wall-clock timeout with cooperative cancellation, and
+* execution-log entry plus attributed ``tool call`` log line.
+
+Transport-specific work stays in the caller: authentication, authorisation,
+wire parsing and wire serialisation.  Argument validation differs by
+transport, so the caller supplies it through ``prepare``; it runs inside the
+slot, like the handler itself.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import functools
+import inspect
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Any
+
+from ._vendor.structlog import get_logger
+from .isolation import (
+    ClientBusyTimeout,
+    ClientLimiter,
+    principal_client_id,
+    record_tool_call,
+)
+from .session import SessionContext, SessionManager, should_inject_session
+
+logger = get_logger()
+
+#: Argument name a tool declares to receive Core's ``ExecutionContext``.
+CONTEXT_PARAM = "_ctx"
+
+#: Worker threads for synchronous tool handlers.  A dedicated pool keeps
+#: blocking tools off the loop's default executor, which authentication and
+#: argument validation also use.
+TOOL_THREADS = 32
+
+Prepare = Callable[[Any, dict[str, Any], bool], dict[str, Any]]
+
+_executor: ThreadPoolExecutor | None = None
+
+
+def _tool_executor() -> ThreadPoolExecutor:
+    global _executor
+    if _executor is None:
+        _executor = ThreadPoolExecutor(
+            max_workers=TOOL_THREADS, thread_name_prefix="trs-tool"
+        )
+    return _executor
+
+
+class RouteTimeout(RuntimeError):
+    """A tool call ran longer than the configured wall-clock timeout."""
+
+    def __init__(self, tool_name: str, timeout: float) -> None:
+        self.tool_name = tool_name
+        self.timeout = timeout
+        super().__init__(f"tool {tool_name!r} did not finish within {timeout:g}s")
+
+
+@dataclass(frozen=True)
+class RouteExecution:
+    """Result of one executed route call.
+
+    Attributes:
+        result: The handler's return value.
+        started: ``time.monotonic()`` when the handler started, after any
+            wait for a concurrency slot.
+    """
+
+    result: Any
+    started: float
+
+
+def _new_context() -> Any | None:
+    try:
+        from toolregistry import ExecutionContext
+    except ImportError:  # pragma: no cover - Core floor guarantees it
+        return None
+    return ExecutionContext()
+
+
+def _wants_context(handler: Callable[..., Any]) -> bool:
+    try:
+        from toolregistry.executor._helpers import should_inject_context
+    except ImportError:  # pragma: no cover - Core floor guarantees it
+        return False
+    try:
+        return bool(should_inject_context(getattr(handler, "fn", handler)))
+    except (TypeError, ValueError):
+        return False
+
+
+def _request_cancel(ctx: Any) -> None:
+    """Ask a running tool to stop at its next cooperative check."""
+    cancel = getattr(ctx, "cancel", None) or getattr(ctx, "_request_cancel", None)
+    if callable(cancel):
+        cancel()
+
+
+def _resolve(
+    route: Any,
+    arguments: dict[str, Any],
+    session_ctx: SessionContext | None,
+    sessions: SessionManager | None,
+    prepare: Prepare | None,
+) -> tuple[Callable[..., Any], dict[str, Any]]:
+    """Pick the handler and finish the arguments, synchronously."""
+    handler = route.handler
+    if route.handler_factory and session_ctx is not None and sessions is not None:
+        handler = sessions.get_session_handler(session_ctx.session_id, route)
+    needs_session = session_ctx is not None and should_inject_session(handler)
+    arguments = dict(arguments)
+    if prepare is not None:
+        arguments = prepare(handler, arguments, needs_session)
+    # Context and session are the server's to inject, never the client's.
+    arguments.pop(CONTEXT_PARAM, None)
+    if needs_session:
+        arguments["_session"] = session_ctx
+    return handler, arguments
+
+
+async def _call(
+    route: Any, handler: Callable[..., Any], arguments: dict[str, Any], ctx: Any
+) -> Any:
+    """Run the handler: awaited when async, on a worker thread otherwise."""
+    if ctx is not None and _wants_context(handler):
+        arguments[CONTEXT_PARAM] = ctx
+    if route.is_async:
+        return await handler(**arguments)
+    loop = asyncio.get_running_loop()
+    run = contextvars.copy_context().run
+    result = await loop.run_in_executor(
+        _tool_executor(), functools.partial(run, handler, **arguments)
+    )
+    # A wrapper can hand back a coroutine for a sync function when it sees a
+    # loop; await it so the caller always gets the value.
+    if inspect.isawaitable(result):
+        return await result
+    return result
+
+
+async def _run(
+    route: Any,
+    tool_name: str,
+    arguments: dict[str, Any],
+    session_ctx: SessionContext | None,
+    sessions: SessionManager | None,
+    prepare: Prepare | None,
+    timeout: float | None,
+) -> Any:
+    handler, arguments = _resolve(route, arguments, session_ctx, sessions, prepare)
+    ctx = _new_context()
+    call = _call(route, handler, arguments, ctx)
+    try:
+        if timeout is None:
+            return await call
+        # ``asyncio.timeout`` is 3.11+; ``wait_for`` keeps 3.10 working.
+        task = asyncio.ensure_future(call)
+        done, _ = await asyncio.wait({task}, timeout=timeout)
+        if not done:
+            task.cancel()
+            _request_cancel(ctx)
+            raise RouteTimeout(tool_name, timeout)
+        return task.result()
+    except asyncio.CancelledError:
+        # The transport dropped the call (client gone, session closed).
+        _request_cancel(ctx)
+        raise
+
+
+async def execute_route(
+    route: Any,
+    arguments: dict[str, Any],
+    *,
+    registry: Any,
+    tool_name: str | None = None,
+    principal: Any = None,
+    session_ctx: SessionContext | None = None,
+    sessions: SessionManager | None = None,
+    limiter: ClientLimiter | None = None,
+    timeout: float | None = None,
+    prepare: Prepare | None = None,
+) -> RouteExecution:
+    """Execute one tool route and record the call.
+
+    Args:
+        route: The enabled ``RouteEntry`` to run.
+        arguments: Call arguments; the caller has already authorised them.
+        registry: The live ``ToolRegistry``; owns the execution log.
+        tool_name: Name used in logs; defaults to ``route.tool_name``.
+        principal: Authenticated caller, or ``None`` when anonymous.
+        session_ctx: Transport session, for ``_session`` injection and
+            session-scoped handlers.
+        sessions: Session manager that caches session-scoped handlers.
+        limiter: Per-client concurrency budget; ``None`` runs unbounded.
+        timeout: Wall-clock limit in seconds; ``None`` waits.
+        prepare: ``prepare(handler, arguments, needs_session)`` returns the
+            arguments to call with.  It is the transport's validation hook
+            and may raise.
+
+    Returns:
+        The handler result and its start time.
+
+    Raises:
+        ClientBusyTimeout: No slot opened in time; the handler did not run.
+        RouteTimeout: The handler exceeded *timeout*.  A synchronous handler
+            keeps its worker thread until it returns and is asked to stop
+            through its ``ExecutionContext``.
+        Exception: Whatever *prepare* or the handler raised, unchanged.
+    """
+    name = tool_name or getattr(route, "tool_name", None) or "<unknown>"
+    entered = started = time.monotonic()
+    executed = False
+    outcome = "ok"
+    error: BaseException | None = None
+    result: Any = None
+    try:
+        if limiter is None:
+            executed = True
+            result = await _run(
+                route, name, arguments, session_ctx, sessions, prepare, timeout
+            )
+        else:
+            async with limiter.slot(principal):
+                started = time.monotonic()
+                executed = True
+                result = await _run(
+                    route, name, arguments, session_ctx, sessions, prepare, timeout
+                )
+        return RouteExecution(result, started)
+    except BaseException as exc:
+        outcome = (
+            "busy" if isinstance(exc, ClientBusyTimeout) and not executed else "error"
+        )
+        error = exc
+        raise
+    finally:
+        _log_call(
+            registry,
+            name,
+            arguments,
+            principal,
+            outcome,
+            entered,
+            started,
+            executed=executed,
+            result=result,
+            error=error,
+        )
+
+
+def _log_call(
+    registry: Any,
+    tool_name: str,
+    arguments: dict[str, Any],
+    principal: Any,
+    outcome: str,
+    entered: float,
+    started: float,
+    *,
+    executed: bool,
+    result: Any,
+    error: BaseException | None,
+) -> None:
+    now = time.monotonic()
+    logger.info(
+        "tool call",
+        tool=tool_name,
+        key_id=getattr(principal, "key_id", None),
+        client_id=principal_client_id(principal),
+        outcome=outcome,
+        reason=None if error is None else str(error),
+        duration_ms=round((now - entered) * 1000, 3),
+    )
+    # A busy call never reached the handler but still counts, or a client's
+    # quota pressure would be invisible on the Keys page.
+    if not executed and outcome != "busy":
+        return
+    record_tool_call(
+        registry,
+        tool_name,
+        arguments,
+        principal=principal,
+        result=result,
+        error=error,
+        duration_ms=(now - started) * 1000,
+        outcome=outcome,
+    )
+
+
+__all__ = ["CONTEXT_PARAM", "RouteExecution", "RouteTimeout", "execute_route"]

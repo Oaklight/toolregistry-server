@@ -23,6 +23,7 @@ every decision is made from the authenticated connection.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import math
@@ -243,6 +244,30 @@ def operator_refusal(principal: Any, *, allow_operator: bool) -> str | None:
 # ---------------------------------------------------------------------------
 # Quota
 # ---------------------------------------------------------------------------
+
+
+def positive_count(text: str) -> int:
+    """Parse an ``argparse`` integer that must be at least one."""
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid int value: {text!r}") from exc
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return value
+
+
+def positive_seconds(text: str) -> float:
+    """Parse an ``argparse`` finite number of seconds greater than zero."""
+    try:
+        value = float(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid float value: {text!r}") from exc
+    if value != value or value in (float("inf"), float("-inf")):
+        raise argparse.ArgumentTypeError("must be a finite number of seconds")
+    if value <= 0:
+        raise argparse.ArgumentTypeError("must be greater than zero")
+    return value
 
 
 class ClientBusyTimeout(RuntimeError):

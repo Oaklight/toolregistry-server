@@ -27,7 +27,14 @@ from typing import TYPE_CHECKING, Any
 
 from ..._vendor.httpserver import DEFAULT_MAX_BODY_SIZE
 from ..._vendor.structlog import get_logger
-from ...isolation import configure_execution_log
+from ...isolation import (
+    DEFAULT_CLIENT_CONCURRENCY,
+    DEFAULT_CONCURRENCY_TIMEOUT,
+    ClientLimiter,
+    configure_execution_log,
+    positive_count,
+    positive_seconds,
+)
 from ...regex_guard import DEFAULT_REGEX_BUDGET, DEFAULT_REGEX_TIMEOUT
 from .. import Adapter
 
@@ -161,6 +168,8 @@ class OpenAPIAdapter(Adapter):
         principal_resolver: Any | None = None,
         execution_log: bool | None = None,
         oauth: Any | None = None,
+        client_limiter: ClientLimiter | None = None,
+        tool_timeout: float | None = None,
     ) -> None:
         super().__init__(route_table)
 
@@ -192,6 +201,8 @@ class OpenAPIAdapter(Adapter):
             regex_budget=regex_budget,
             principal_resolver=principal_resolver,
             openapi_auth=openapi_auth,
+            client_limiter=client_limiter,
+            tool_timeout=tool_timeout,
         )
 
     @property
@@ -237,6 +248,33 @@ class OpenAPIAdapter(Adapter):
             type=int,
             default=8000,
             help="Port to bind the server to (default: 8000)",
+        )
+        parser.add_argument(
+            "--client-concurrency",
+            type=positive_count,
+            default=DEFAULT_CLIENT_CONCURRENCY,
+            metavar="N",
+            help=(
+                "In-flight calls one client may run at once, unless its key "
+                f"sets a lower concurrency (default: {DEFAULT_CLIENT_CONCURRENCY})"
+            ),
+        )
+        parser.add_argument(
+            "--concurrency-timeout",
+            type=positive_seconds,
+            default=DEFAULT_CONCURRENCY_TIMEOUT,
+            metavar="SECONDS",
+            help=(
+                "How long a call waits for its client's slot before it is "
+                f"refused with 429 (default: {DEFAULT_CONCURRENCY_TIMEOUT:g})"
+            ),
+        )
+        parser.add_argument(
+            "--tool-timeout",
+            type=positive_seconds,
+            default=None,
+            metavar="SECONDS",
+            help="Wall-clock limit for one tool call; 504 when exceeded (default: none)",
         )
         parser.add_argument(
             "--tokens",
@@ -351,6 +389,11 @@ class OpenAPIAdapter(Adapter):
             principal_resolver=principal_resolver,
             execution_log=kwargs.pop("execution_log", None),
             oauth=oauth,
+            client_limiter=ClientLimiter(
+                kwargs.pop("client_concurrency", DEFAULT_CLIENT_CONCURRENCY),
+                kwargs.pop("concurrency_timeout", DEFAULT_CONCURRENCY_TIMEOUT),
+            ),
+            tool_timeout=kwargs.pop("tool_timeout", None),
         )
         adapter.run(**kwargs)
 

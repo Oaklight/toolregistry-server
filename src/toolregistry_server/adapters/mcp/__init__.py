@@ -62,6 +62,7 @@ def route_table_to_mcp_server(
     principal_resolver: "PrincipalResolver | None" = None,
     refuse_operator_token: bool = False,
     client_limiter: Any | None = None,
+    tool_timeout: float | None = None,
 ) -> Any:
     """Create an MCP low-level server from a RouteTable.
 
@@ -83,6 +84,7 @@ def route_table_to_mcp_server(
             adapter.  ``None`` keeps the historical unscoped behaviour.
         refuse_operator_token: Refuse static-token principals on MCP.
         client_limiter: Per-principal call budget, forwarded to the adapter.
+        tool_timeout: Wall-clock limit for one tool call, in seconds.
 
     Returns:
         A configured MCP Server instance.
@@ -100,6 +102,7 @@ def route_table_to_mcp_server(
         principal_resolver=principal_resolver,
         refuse_operator_token=refuse_operator_token,
         client_limiter=client_limiter,
+        tool_timeout=tool_timeout,
     )
 
 
@@ -299,6 +302,7 @@ class MCPAdapter(Adapter):
         allow_operator_token: bool = False,
         client_limiter: ClientLimiter | None = None,
         execution_log: bool | None = None,
+        tool_timeout: float | None = None,
     ) -> None:
         super().__init__(route_table)
         self._principal_resolver = principal_resolver
@@ -324,6 +328,7 @@ class MCPAdapter(Adapter):
             principal_resolver=principal_resolver,
             refuse_operator_token=bool(not allow_operator_token and has_keys),
             client_limiter=client_limiter,
+            tool_timeout=tool_timeout,
         )
 
     @property
@@ -486,6 +491,13 @@ class MCPAdapter(Adapter):
             ),
         )
         parser.add_argument(
+            "--tool-timeout",
+            type=_positive_seconds,
+            default=None,
+            metavar="SECONDS",
+            help="Wall-clock limit for one tool call (default: none)",
+        )
+        parser.add_argument(
             "--execution-log",
             action=argparse.BooleanOptionalAction,
             default=None,
@@ -587,6 +599,7 @@ class MCPAdapter(Adapter):
             allow_operator_token=kwargs.pop("allow_operator_token", False),
             client_limiter=None if transport == "stdio" else limiter,
             execution_log=kwargs.pop("execution_log", None),
+            tool_timeout=kwargs.pop("tool_timeout", None),
         )
         adapter.run(**kwargs)
 

@@ -1437,6 +1437,7 @@ def _capture_mcp_adapter_log(monkeypatch):
         context={},
     )
     monkeypatch.setattr(adapter_module, "logger", log)
+    monkeypatch.setattr("toolregistry_server.execution.logger", log)
     return stream
 
 

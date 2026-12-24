@@ -649,6 +649,7 @@ class GatewayAdapter(Adapter):
             principal_resolver=self._principal_resolver,
             openapi_auth=self._openapi_auth,
             install_auth=False,
+            client_limiter=self._client_limiter,
         )
 
     def _build_mcp_server(self) -> Any:

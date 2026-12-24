@@ -644,6 +644,13 @@ class CLI:
                 "regex_budget": getattr(parsed, "regex_budget", DEFAULT_REGEX_BUDGET),
                 "strict_spec_regex": getattr(parsed, "strict_spec_regex", False),
                 "execution_log": getattr(parsed, "execution_log", None),
+                "client_concurrency": getattr(
+                    parsed, "client_concurrency", DEFAULT_CLIENT_CONCURRENCY
+                ),
+                "concurrency_timeout": getattr(
+                    parsed, "concurrency_timeout", DEFAULT_CONCURRENCY_TIMEOUT
+                ),
+                "tool_timeout": getattr(parsed, "tool_timeout", None),
                 "config_reload": getattr(parsed, "config_reload", False),
                 "write_config": getattr(parsed, "config_write", True),
             }
@@ -684,6 +691,7 @@ class CLI:
                     parsed, "concurrency_timeout", DEFAULT_CONCURRENCY_TIMEOUT
                 ),
                 "execution_log": getattr(parsed, "execution_log", None),
+                "tool_timeout": getattr(parsed, "tool_timeout", None),
                 "config_reload": getattr(parsed, "config_reload", False),
                 "write_config": getattr(parsed, "config_write", True),
             }

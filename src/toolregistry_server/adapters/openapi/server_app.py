@@ -39,7 +39,6 @@ import json
 import re
 import tempfile
 import threading
-import time
 import traceback
 from collections.abc import Callable
 from contextvars import ContextVar
@@ -59,7 +58,10 @@ from ..._vendor.httpserver import (
 from ..._vendor.structlog import get_logger
 from ...argument_validation import resolve_deferred_target
 from ...auth import verify_token
+from ...execution import RouteTimeout, execute_route
 from ...isolation import (
+    ClientBusyTimeout,
+    ClientLimiter,
     identity_header,
     policy_refusal,
     principal_key,
@@ -293,45 +295,6 @@ def _filtered_result(
     return filter_discovery_result(result, principal_resolver, principal)
 
 
-async def _execute_and_record(
-    registry: Any,
-    tool_name: str,
-    handler: Callable[..., Any],
-    arguments: dict[str, Any],
-    principal: Any,
-) -> Any:
-    """Run one tool handler and record the call in the execution log.
-
-    A handler may be a coroutine function or a plain function returning a
-    coroutine; both are awaited here.  The exception is recorded before it is
-    re-raised, so the caller's 500 response and the log agree.
-    """
-    started = time.monotonic()
-    try:
-        result = handler(**arguments)
-        if asyncio.iscoroutine(result):
-            result = await result
-    except Exception as exc:
-        record_tool_call(
-            registry,
-            tool_name,
-            arguments,
-            principal=principal,
-            error=exc,
-            duration_ms=(time.monotonic() - started) * 1000,
-        )
-        raise
-    record_tool_call(
-        registry,
-        tool_name,
-        arguments,
-        principal=principal,
-        result=result,
-        duration_ms=(time.monotonic() - started) * 1000,
-    )
-    return result
-
-
 class _BodyTooLarge(Exception):
     """A streamed request body crossed the configured cap."""
 
@@ -441,6 +404,78 @@ async def _read_tool_payload(
         return None, _json_error()
 
 
+async def _validate_deferred(
+    route_table: RouteTable,
+    route: Any,
+    arguments: dict[str, Any],
+    matcher: PatternMatcher | None,
+) -> tuple[dict[str, Any], Response | None]:
+    """Validate a ``call_deferred`` target's arguments, off the event loop.
+
+    Returns:
+        ``(arguments, None)`` on success, ``(arguments, response)`` on a
+        validation failure.
+    """
+    resolved_target = resolve_deferred_target(
+        route, arguments, registry=route_table.registry
+    )
+    if resolved_target is None:
+        return arguments, None
+    try:
+        arguments = await asyncio.to_thread(
+            _validate_deferred_arguments,
+            route,
+            arguments,
+            registry=route_table.registry,
+            pattern_matcher=matcher,
+            resolved_target=resolved_target,
+        )
+    except RequestValidationError as exc:
+        return arguments, _error(exc.status_code, exc.detail)
+    return arguments, None
+
+
+async def _execute_http(
+    route_table: RouteTable,
+    route: Any,
+    tool_name: str,
+    arguments: dict[str, Any],
+    request: Any,
+    client_limiter: ClientLimiter | None,
+    tool_timeout: float | None,
+) -> tuple[Any, Response | None]:
+    """Run one route through ``execute_route`` and map failures to HTTP.
+
+    Returns:
+        ``(result, None)`` on success, ``(None, response)`` on failure.
+    """
+    try:
+        execution = await execute_route(
+            route,
+            arguments,
+            registry=route_table.registry,
+            tool_name=tool_name,
+            principal=getattr(request.state, "principal", None),
+            limiter=client_limiter,
+            timeout=tool_timeout,
+        )
+    except ClientBusyTimeout as exc:
+        return None, _error(429, str(exc))
+    except RouteTimeout as exc:
+        return None, _error(504, str(exc))
+    except Exception:
+        # Keep the exception text in the log; it can carry connection
+        # strings, paths and upstream URLs.  The client only needs the
+        # tool name.
+        logger.error(
+            "Tool execution failed",
+            tool=tool_name,
+            exception=traceback.format_exc(),
+        )
+        return None, _error(500, f"Tool '{tool_name}' execution failed")
+    return execution.result, None
+
+
 def _make_tool_handler(
     route_table: RouteTable,
     tool_name: str,
@@ -449,6 +484,8 @@ def _make_tool_handler(
     *,
     stream_body: bool = False,
     buffered_limit: int = DEFAULT_MAX_BODY_SIZE,
+    client_limiter: ClientLimiter | None = None,
+    tool_timeout: float | None = None,
 ):
     """Build the POST handler for one tool route.
 
@@ -462,6 +499,9 @@ def _make_tool_handler(
             registered with ``stream_body=True``.
         buffered_limit: Size, in bytes, below which a streamed body stays in
             memory and is parsed exactly like the buffered path.
+        client_limiter: Per-client concurrency budget shared with every
+            other route; ``None`` runs unbounded.
+        tool_timeout: Wall-clock limit for one call, in seconds.
     """
 
     async def _handler(request) -> Any:
@@ -505,40 +545,23 @@ def _make_tool_handler(
         if refusal is not None:
             return refusal
 
-        resolved_target = resolve_deferred_target(
-            current, arguments, registry=route_table.registry
+        arguments, failure = await _validate_deferred(
+            route_table, current, arguments, matcher
         )
-        if resolved_target is not None:
-            try:
-                arguments = await asyncio.to_thread(
-                    _validate_deferred_arguments,
-                    current,
-                    arguments,
-                    registry=route_table.registry,
-                    pattern_matcher=matcher,
-                    resolved_target=resolved_target,
-                )
-            except RequestValidationError as exc:
-                return _error(exc.status_code, exc.detail)
+        if failure is not None:
+            return failure
 
-        try:
-            result = await _execute_and_record(
-                route_table.registry,
-                tool_name,
-                current.handler,
-                arguments,
-                getattr(request.state, "principal", None),
-            )
-        except Exception:
-            # Keep the exception text in the log; it can carry connection
-            # strings, paths and upstream URLs.  The client only needs the
-            # tool name.
-            logger.error(
-                "Tool execution failed",
-                tool=tool_name,
-                exception=traceback.format_exc(),
-            )
-            return _error(500, f"Tool '{tool_name}' execution failed")
+        result, failure = await _execute_http(
+            route_table,
+            current,
+            tool_name,
+            arguments,
+            request,
+            client_limiter,
+            tool_timeout,
+        )
+        if failure is not None:
+            return failure
 
         result = _filtered_result(request, tool_name, result, principal_resolver)
 
@@ -1117,6 +1140,8 @@ def _add_tool_routes(
     *,
     stream_body: bool = False,
     buffered_limit: int = DEFAULT_MAX_BODY_SIZE,
+    client_limiter: ClientLimiter | None = None,
+    tool_timeout: float | None = None,
 ) -> None:
     """Register one POST route per tool, including tools registered later.
 
@@ -1144,6 +1169,8 @@ def _add_tool_routes(
                     principal_resolver,
                     stream_body=stream_body,
                     buffered_limit=buffered_limit,
+                    client_limiter=client_limiter,
+                    tool_timeout=tool_timeout,
                 )
             )
             registered.add(tool_name)
@@ -1185,6 +1212,8 @@ def create_httpserver_app(
     principal_resolver: Any | None = None,
     openapi_auth: Any | None = None,
     install_auth: bool = True,
+    client_limiter: ClientLimiter | None = None,
+    tool_timeout: float | None = None,
 ) -> App:
     """Build a :class:`~httpserver.App` exposing the RouteTable.
 
@@ -1273,6 +1302,8 @@ def create_httpserver_app(
         principal_resolver,
         stream_body=streaming,
         buffered_limit=max_body_size,
+        client_limiter=client_limiter,
+        tool_timeout=tool_timeout,
     )
 
     _add_tools_route(app, route_table, principal_resolver)
