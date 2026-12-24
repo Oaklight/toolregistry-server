@@ -60,3 +60,21 @@ unrelated header allowed), and `test_gateway_keys.py` (scoped keys).
 All now use real native loopback HTTP or native dispatch.  OAuth scope,
 redirect, discovery, schema fingerprint, and JSON error-envelope assertions
 are unchanged in substance.
+
+## `tests/test_mcp_adapter.py` SDK transport cases
+
+The official SDK's in-memory `Client(server)` transport and its
+`subscriptions/listen` helper were removed with the official-SDK server
+contract.  These behaviours are now pinned on the native transport:
+
+| Retired SDK case | Native coverage |
+|---|---|
+| `TestSingleRouteResolution.test_disable_between_lookups_does_not_change_the_answer` | Same test, native `create_test_client`; the call stack check now targets the native `call_tool` path and still proves the route is read once. |
+| `TestSubscriptionsListen.test_route_change_reaches_listen_stream` | Same test, real `StreamableHTTPServer.handle` subscription stream: acknowledgement plus `notifications/tools/list_changed`. |
+| `TestSubscriptionsListen.test_default_ttl_is_stale_for_a_client_that_does_not_listen` | Same test, native modern `tools/list`: server emits `ttlMs=300000` and answers live state; a non-listening client can reuse the cached response. |
+| `TestSubscriptionsListen.test_listen_event_invalidates_a_cached_tool_list` | Same test, native listen event then native `tools/list`; the disabled tool is gone. |
+| `TestSubscriptionsListen.test_no_event_without_a_change` | Same test, native listen stream stays quiet until a route change. |
+| `TestTrackableSession.test_v2_handshake_client_tracks_the_connection` | `TestTrackableSession.test_native_handshake_tracks_the_transport_context`: initialize handshake, session queue receives `notifications/tools/list_changed`, shutdown clears the transport session. |
+| `TestTrackableSession.test_v2_modern_client_is_not_tracked` | `TestTrackableSession.test_modern_requests_do_not_leave_transport_context`: modern stateless call leaves no session context. |
+
+The pure `_compat.trackable_session` structural unit tests stay unchanged.
