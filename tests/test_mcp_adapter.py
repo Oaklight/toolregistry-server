@@ -1670,9 +1670,8 @@ class TestSubscriptionsListen:
 
     @staticmethod
     def _subscription_request():
-        from toolregistry_server.adapters.mcp.native_server import mcp_server
-
         from toolregistry_server._vendor.httpserver import Request
+        from toolregistry_server.adapters.mcp.native_server import mcp_server
 
         message = {
             "jsonrpc": "2.0",
