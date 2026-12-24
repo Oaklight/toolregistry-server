@@ -101,9 +101,8 @@ def test_prepare_creates_a_private_parent_directory(tmp_path):
 def _wait_for_mode(path, expected, process, timeout=5):
     """Wait until *path* reports *expected* permission bits.
 
-    uvicorn binds the listener and chmods it to ``0o666`` inside its startup
-    hook; the gateway tightens it to ``0o600`` before that hook returns.  A
-    probe that connects between the two calls must not fail the test.
+    The native listener binds the socket and then chmods it to ``0o600``.
+    Polling accommodates the interval between those two operations.
     """
     deadline = time.monotonic() + timeout
     mode = 0

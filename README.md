@@ -16,10 +16,10 @@ Define custom tools and serve them via OpenAPI or MCP interfaces. Built on [Tool
 `toolregistry-server` lets you register Python functions as tools and expose them as services through multiple protocols. It provides:
 
 - **Registry Builder**: Protocol-agnostic config loading and source registration (`registry_builder`)
-- **Protocol Adapters**: `OpenAPIAdapter` (FastAPI/REST) and `MCPAdapter` (Model Context Protocol)
+- **Protocol Adapters**: `OpenAPIAdapter` (native HTTP/REST) and `MCPAdapter` (Model Context Protocol)
 - **App Orchestration**: `App` class for building registries and dispatching to any adapter; subclass `prepare_registry()` for custom registries
 - **Authentication**: Unified Bearer token support (`auth.load_tokens`)
-- **CLI**: `toolregistry-server openapi` / `toolregistry-server mcp` with `--config`, `--profile`, and more
+- **CLI**: `toolregistry-server openapi` / `toolregistry-server mcp` / `toolregistry-server gateway` with `--config`, `--profile`, and more
 
 ## Ecosystem
 
@@ -46,7 +46,9 @@ pip install toolregistry-server
 # OpenAPI server (vendored httpserver, no extra needed)
 pip install toolregistry-server
 
-# With the ASGI gateway backend (FastAPI + uvicorn)
+# Gateway (native zerodep HTTP; base install is sufficient)
+pip install toolregistry-server
+# The compatibility extra installs no additional packages:
 pip install toolregistry-server[gateway]
 
 # With MCP support
@@ -59,7 +61,11 @@ pip install toolregistry-server[regex]
 pip install toolregistry-server[all]
 ```
 
-The `regex` extra is not part of `all`. Without it, spec-supplied
+The base dependency is `toolregistry>=0.22.0,<1.0.0`. The `openapi` and
+`gateway` extras are empty compatibility extras. `all` includes only the
+`mcp` extra, which installs the official `mcp>=1.22,<3` package for separate
+client and hub compatibility paths; the native gateway server does not require
+it. The `regex` extra is not part of `all`. Without it, spec-supplied
 `pattern` / `patternProperties` are not executed during request validation;
 with it, every match is bounded (50 ms per match, 250 ms per request by
 default) and a timeout answers `500`. See the OpenAPI guide.
@@ -218,15 +224,22 @@ See [`examples/config.yaml`](examples/config.yaml) and [`examples/config.jsonc`]
           ┌───────────────┼───────────────┐
           ▼               ▼               ▼
 ┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐
-│  OpenAPIAdapter │ │   MCPAdapter    │ │  (your adapter) │
-│   (FastAPI)     │ │  stdio/sse/http │ │  Adapter ABC    │
+│  OpenAPIAdapter │ │   MCPAdapter    │ │  GatewayAdapter │
+│  (httpserver)   │ │  stdio/sse/http │ │  four frontends │
 └─────────────────┘ └─────────────────┘ └─────────────────┘
-          │               │
-          ▼               ▼
-┌─────────────────┐ ┌─────────────────┐
-│  HTTP Clients   │ │   MCP Clients   │
-└─────────────────┘ └─────────────────┘
+          │               │                    │
+          ▼               ▼                    ▼
+┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐
+│  HTTP Clients   │ │   MCP Clients   │ │ OpenAPI/MCP/SSE │
+│                 │ │                 │ │ + optional admin│
+└─────────────────┘ └─────────────────┘ └─────────────────┘
 ```
+
+The standalone OpenAPI and MCP servers and `GatewayAdapter` use the vendored
+zerodep `httpserver`; the gateway does not use FastAPI, Starlette, Uvicorn, or
+ASGI. Its default frontends are `/openapi`, `/mcp` (streamable HTTP), and `/sse`
+(legacy SSE). `/admin` is opt-in and uses a separate operator token. Client keys
+are stored in SQLite via `--keys-db`.
 
 ### Adding a New Adapter
 

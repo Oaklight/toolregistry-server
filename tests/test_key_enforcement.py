@@ -7,9 +7,8 @@ Each surface is exercised independently:
 * the OpenAPI document
 * the OpenAPI tool routes
 
-Both OpenAPI backends are covered: the FastAPI app and the vendored
-``httpserver`` app.  Static ``--tokens`` credentials are checked to keep
-their historical unscoped behaviour.
+The native OpenAPI app is exercised directly and through the gateway.
+Static ``--tokens`` credentials keep their historical unscoped behaviour.
 """
 
 from __future__ import annotations
@@ -654,7 +653,7 @@ async def test_scoped_token_verifier_accepts_static_operator_tokens(resolver):
 
 
 # ---------------------------------------------------------------------------
-# OpenAPI (FastAPI backend)
+# OpenAPI (native HTTP backend)
 # ---------------------------------------------------------------------------
 
 
@@ -710,8 +709,8 @@ class _NativeResponse:
         return json.loads(self.content)
 
 
-def _fastapi_client(table, resolver):
-    """Retained helper name; returns a real native OpenAPI client."""
+def _native_client(table, resolver):
+    """Return a real-socket native OpenAPI client."""
     return _NativeOpenAPIClient(
         create_httpserver_app(table, principal_resolver=resolver)
     )
@@ -719,7 +718,7 @@ def _fastapi_client(table, resolver):
 
 def test_openapi_spec_lists_only_scoped_paths(table, store, resolver):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
 
     response = client.get("/openapi.json", headers=_bearer(created.secret))
 
@@ -731,7 +730,7 @@ def test_openapi_spec_lists_only_scoped_paths(table, store, resolver):
 
 def test_openapi_route_rejects_a_tool_outside_the_scope(table, store, resolver):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
     headers = _bearer(created.secret)
 
     allowed = client.post("/tools/alpha/add", json={"a": 1, "b": 2}, headers=headers)
@@ -749,7 +748,7 @@ def test_openapi_route_rejects_a_tool_outside_the_scope(table, store, resolver):
 
 def test_openapi_rejects_a_revoked_key_on_the_next_request(table, store, resolver):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
     headers = _bearer(created.secret)
     assert client.get("/openapi.json", headers=headers).status_code == 200
 
@@ -765,7 +764,7 @@ def test_openapi_rejects_a_revoked_key_on_the_next_request(table, store, resolve
 
 
 def test_openapi_rejects_an_unknown_token(table, resolver):
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
 
     response = client.get("/openapi.json", headers=_bearer("trk_unknown"))
 
@@ -773,7 +772,7 @@ def test_openapi_rejects_an_unknown_token(table, resolver):
 
 
 def test_openapi_static_token_keeps_full_access(table, store, resolver):
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
 
     response = client.get("/openapi.json", headers=_bearer("operator-token"))
 
@@ -802,7 +801,7 @@ def test_openapi_scoped_key_keeps_the_proxy_tools(
     scoped_discovery_table, store, resolver
 ):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(scoped_discovery_table, resolver)
+    client = _native_client(scoped_discovery_table, resolver)
     headers = _bearer(created.secret)
 
     document = client.get("/openapi.json", headers=headers).json()
@@ -817,7 +816,7 @@ def test_openapi_discovery_returns_only_tools_in_scope(
     scoped_discovery_table, store, resolver
 ):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(scoped_discovery_table, resolver)
+    client = _native_client(scoped_discovery_table, resolver)
     headers = _bearer(created.secret)
     discover_path, _ = _proxy_paths(scoped_discovery_table)
 
@@ -832,7 +831,7 @@ def test_openapi_call_deferred_loads_a_tool_in_scope(
     scoped_discovery_table, store, resolver
 ):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(scoped_discovery_table, resolver)
+    client = _native_client(scoped_discovery_table, resolver)
     headers = _bearer(created.secret)
     _, deferred_path = _proxy_paths(scoped_discovery_table)
 
@@ -850,7 +849,7 @@ def test_openapi_call_deferred_refuses_a_target_outside_the_scope(
     scoped_discovery_table, store, resolver
 ):
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(scoped_discovery_table, resolver)
+    client = _native_client(scoped_discovery_table, resolver)
     headers = _bearer(created.secret)
     _, deferred_path = _proxy_paths(scoped_discovery_table)
     target = scoped_discovery_table.get_route("beta-echo")
@@ -884,7 +883,7 @@ def test_openapi_call_deferred_checks_scope_before_target_validation(
     scoped_discovery_table.registry.register(tool)
     scoped_discovery_table.refresh_all()
     created = store.create("alpha-bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(scoped_discovery_table, resolver)
+    client = _native_client(scoped_discovery_table, resolver)
     headers = _bearer(created.secret)
     _, deferred_path = _proxy_paths(scoped_discovery_table)
 
@@ -900,7 +899,7 @@ def test_openapi_call_deferred_checks_scope_before_target_validation(
 
 
 def test_openapi_operator_keeps_the_proxy_tools(discovery_table, resolver):
-    client = _fastapi_client(discovery_table, resolver)
+    client = _native_client(discovery_table, resolver)
 
     document = client.get("/openapi.json", headers=_bearer("operator-token")).json()
 
@@ -909,7 +908,7 @@ def test_openapi_operator_keeps_the_proxy_tools(discovery_table, resolver):
 
 def test_openapi_without_a_resolver_keeps_todays_behaviour(table):
     """No ``--keys-db`` means no scoping and no key authentication."""
-    client = _fastapi_client(table, None)
+    client = _native_client(table, None)
 
     response = client.get("/openapi.json")
 
@@ -1168,7 +1167,7 @@ def test_denied_tool_inside_an_allowed_namespace(table, store, resolver):
         "alpha-bot",
         ScopeSpec(("alpha",), {"alpha-add": False}),
     )
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
     headers = _bearer(created.secret)
 
     spec = client.get("/openapi.json", headers=headers).json()
@@ -1187,7 +1186,7 @@ def test_allowed_tool_outside_the_namespace_list(table, store, resolver):
         "mixed-bot",
         ScopeSpec(("alpha",), {"beta-echo": True}),
     )
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
     headers = _bearer(created.secret)
 
     spec = client.get("/openapi.json", headers=headers).json()
@@ -1343,7 +1342,7 @@ def _deny_echo_policy():
 def test_openapi_applies_the_process_permission_policy(table, store, resolver):
     created = store.create("both-bot", {"namespaces": ["alpha", "beta"]})
     table.registry.set_permission_policy(_deny_echo_policy())
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
     headers = _bearer(created.secret)
 
     allowed = client.post("/tools/alpha/add", json={"a": 1, "b": 2}, headers=headers)
@@ -1361,7 +1360,7 @@ def test_openapi_applies_the_process_permission_policy(table, store, resolver):
 
 def test_openapi_without_a_policy_still_allows_everything(table, store, resolver):
     created = store.create("both-bot", {"namespaces": ["alpha", "beta"]})
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
 
     response = client.post(
         "/tools/beta/echo", json={"text": "hi"}, headers=_bearer(created.secret)
@@ -1524,7 +1523,7 @@ def test_a_handler_raised_http_exception_is_recorded_on_native(store, resolver):
     table = _teapot_table()
     table.registry.enable_logging()
     created = store.create("bot", {"namespaces": ["alpha"]})
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
 
     response = client.post(
         "/tools/alpha/teapot", json={}, headers=_bearer(created.secret)
@@ -1580,7 +1579,7 @@ def test_openapi_call_is_recorded_with_attribution(table, store, resolver):
 
     created = store.create("bot", {"namespaces": ["alpha"]})
     table.registry.enable_logging()
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
 
     response = client.post(
         "/tools/alpha/add", json={"a": 1, "b": 2}, headers=_bearer(created.secret)
@@ -1617,7 +1616,7 @@ def test_httpserver_call_is_recorded_with_attribution(httpserver, table, store):
 
 
 def test_a_call_on_a_disabled_log_leaves_no_entry(table, resolver):
-    client = _fastapi_client(table, resolver)
+    client = _native_client(table, resolver)
 
     response = client.post(
         "/tools/alpha/add", json={"a": 1, "b": 2}, headers=_bearer("operator-token")

@@ -1,8 +1,8 @@
 """OAuth principals behave like API keys at the authorization layer (#239).
 
 Each surface is exercised with two OAuth clients that carry different
-scopes: MCP ``tools/list``/``tools/call``, the FastAPI OpenAPI app and the
-vendored httpserver app.  The tests also check that the two clients never
+scopes: MCP ``tools/list``/``tools/call`` and the native OpenAPI app.
+The tests also check that the two clients never
 share principal state and that every outcome reaches the execution log.
 """
 
@@ -203,7 +203,7 @@ def _request_json(
         return exc.code, json.loads(exc.read())
 
 
-def _fastapi_client(table: RouteTable, resolver: OAuthResolver) -> _NativeOpenAPIClient:
+def _native_client(table: RouteTable, resolver: OAuthResolver) -> _NativeOpenAPIClient:
     return _NativeOpenAPIClient(table, resolver)
 
 
@@ -356,15 +356,15 @@ class TestMcp:
 
 
 # ---------------------------------------------------------------------------
-# OpenAPI (FastAPI)
+# OpenAPI (native HTTP)
 # ---------------------------------------------------------------------------
 
 
-class TestFastApi:
+class TestNativeOpenAPI:
     def test_the_document_lists_only_the_tokens_namespaces(self):
         table = _table()
         token = _token(client_id="alpha-bot", scope="tools:alpha")
-        client = _fastapi_client(table, _resolver())
+        client = _native_client(table, _resolver())
 
         response = client.get("/openapi.json", headers=_bearer(token))
 
@@ -377,7 +377,7 @@ class TestFastApi:
         table = _table()
         table.registry.enable_logging()
         token = _token(client_id="alpha-bot", scope="tools:alpha")
-        client = _fastapi_client(table, _resolver())
+        client = _native_client(table, _resolver())
 
         response = client.post(
             "/tools/beta/echo", json={"text": "hi"}, headers=_bearer(token)
@@ -397,7 +397,7 @@ class TestFastApi:
         table = _table()
         table.registry.enable_logging()
         token = _token(client_id="alpha-bot", scope="tools:alpha")
-        client = _fastapi_client(table, _resolver())
+        client = _native_client(table, _resolver())
 
         response = client.post(
             "/tools/alpha/add", json={"a": 1, "b": 2}, headers=_bearer(token)

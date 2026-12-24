@@ -32,13 +32,20 @@ jobs:
             -e GATEWAY_ADMIN_TOKEN=demo-admin \
             -e GATEWAY_TOOL_SOURCE=local \
             gateway-demo:ci
+          ready=0
           for _ in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:8000/health > /dev/null; then
-              exit 0
+            status=$(curl -s -o /dev/null -w '%{http_code}' \
+              http://127.0.0.1:8000/admin/api/info || true)
+            if [ "$status" = 401 ]; then
+              ready=1
+              break
             fi
             sleep 1
           done
-          echo "container did not become healthy" >&2
+          if [ "$ready" = 1 ]; then
+            exit 0
+          fi
+          echo "container did not become ready" >&2
           docker logs gateway-demo >&2
           exit 1
 

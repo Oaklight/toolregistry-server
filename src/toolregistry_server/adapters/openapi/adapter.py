@@ -1,15 +1,9 @@
 """Backend-neutral request validation and route metadata.
 
-This module is the shared half of the two OpenAPI servers.  The vendored
-``httpserver`` backend and the gateway's FastAPI assembly both call
-:func:`_validate_arguments` and :func:`_openapi_extensions`, so neither
-implementation depends on the other's framework.  The errors raised here
-carry a status code and a JSON-ready detail; each backend renders its own
+The standalone OpenAPI server and the gateway's OpenAPI frontend both call
+:func:`_validate_arguments` and :func:`_openapi_extensions`.  The errors
+raised here carry a status code and a JSON-ready detail for the native HTTP
 wire envelope.
-
-The FastAPI assembly itself lives in
-:mod:`toolregistry_server.gateway.openapi_asgi` and requires the ``gateway``
-extra.
 """
 
 from collections.abc import Callable
@@ -26,8 +20,8 @@ from ...route_table import RouteEntry
 
 logger = get_logger(__name__)
 
-#: Default ceiling on concurrent ``/events`` streams, shared by both
-#: OpenAPI backends.  Each stream holds a queue and a task until the client
+#: Default ceiling on concurrent ``/events`` streams.  Each stream holds a
+#: queue and a task until the client
 #: disconnects, so an unbounded set is a memory and file-descriptor leak.
 DEFAULT_MAX_SSE_SUBSCRIBERS = 64
 
@@ -35,10 +29,8 @@ DEFAULT_MAX_SSE_SUBSCRIBERS = 64
 class RequestValidationError(Exception):
     """A request rejected before the tool runs.
 
-    The exception is framework-neutral: it carries the HTTP status and the
-    JSON-ready ``detail`` each server renders.  The httpserver backend wraps
-    it in its ``{"detail": ...}`` envelope; the FastAPI assembly maps it with
-    an exception handler.
+    The exception carries the HTTP status and JSON-ready ``detail`` that the
+    native server renders in its ``{"detail": ...}`` envelope.
 
     Args:
         status_code: HTTP status to answer with.

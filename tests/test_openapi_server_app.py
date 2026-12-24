@@ -545,10 +545,6 @@ class TestAuth:
 class TestInstallAuth:
     """The native gateway can own authentication outside the app."""
 
-    @pytest.mark.xfail(
-        reason="create_httpserver_app(install_auth=...) lands with native gateway",
-        strict=False,
-    )
     def test_install_auth_false_skips_the_token_hook(self, route_table):
         app = create_httpserver_app(route_table, tokens=["secret"], install_auth=False)
         url = _serve(app)
@@ -556,10 +552,6 @@ class TestInstallAuth:
         assert status == 200
         assert json.loads(body) == 3
 
-    @pytest.mark.xfail(
-        reason="create_httpserver_app(install_auth=...) lands with native gateway",
-        strict=False,
-    )
     def test_scope_filtering_stays_active_without_the_auth_hook(self, route_table):
         class DenyAll:
             has_keys = True

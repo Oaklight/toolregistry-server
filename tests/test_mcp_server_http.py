@@ -1,6 +1,6 @@
 """HTTP-level integration tests for MCP server transports.
 
-Tests that the Starlette apps used by ``run_sse`` and ``run_streamable_http``
+Tests that the native apps used by ``run_sse`` and ``run_streamable_http``
 return proper JSON error responses for unmatched routes. This is critical
 because MCP clients (e.g. Claude Code) probe OAuth discovery endpoints
 before connecting and expect parseable JSON responses.

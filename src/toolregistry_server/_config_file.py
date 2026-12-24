@@ -2,7 +2,7 @@
 
 This module is deliberately free of gateway imports.  Runtime source
 management rewrites the configuration in a base install, where the gateway
-extra (FastAPI, uvicorn) is not installed; importing
+extra is empty; importing
 :mod:`toolregistry_server.gateway.persistence` from there would pull the whole
 gateway package in.
 

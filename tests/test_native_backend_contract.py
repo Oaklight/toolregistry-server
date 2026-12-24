@@ -1,11 +1,7 @@
 """Contract checks for the gateway's native ``httpserver`` backend.
 
-The gateway migration replaces the ASGI backend with the vendored native
-server stack.  These tests pin the frontend contract the native backend must
-keep.  Cases that need the multi-frontend native implementation are marked
-``xfail`` while the ASGI backend is still the only one that can serve it; a
-non-strict xfail turns into an XPASS as soon as the native implementation
-lands, so the same file becomes the regression suite for it.
+These tests pin the frontend contract of the vendored native server stack,
+including multi-frontend composition, custom paths, and admin validation.
 """
 
 from __future__ import annotations
@@ -65,10 +61,6 @@ def test_unknown_backend_is_rejected(route_table: RouteTable) -> None:
         GatewayAdapter.create(route_table, backend="does-not-exist")
 
 
-@pytest.mark.xfail(
-    reason="native multi-frontend gateway is implemented by the migration",
-    strict=False,
-)
 def test_httpserver_serves_all_frontends(route_table: RouteTable) -> None:
     """Native backend accepts the four-frontend default configuration."""
     gateway = GatewayAdapter.create(
@@ -85,10 +77,6 @@ def test_httpserver_serves_all_frontends(route_table: RouteTable) -> None:
         gateway.close()
 
 
-@pytest.mark.xfail(
-    reason="native multi-frontend gateway is implemented by the migration",
-    strict=False,
-)
 def test_httpserver_accepts_admin_and_custom_paths(route_table: RouteTable) -> None:
     """Native backend keeps the documented CLI/config frontend knobs."""
     gateway = GatewayAdapter.create(
@@ -114,10 +102,6 @@ def test_httpserver_accepts_admin_and_custom_paths(route_table: RouteTable) -> N
         gateway.close()
 
 
-@pytest.mark.xfail(
-    reason="native multi-frontend gateway is implemented by the migration",
-    strict=False,
-)
 def test_native_admin_requires_its_own_operator_token(
     route_table: RouteTable,
 ) -> None:

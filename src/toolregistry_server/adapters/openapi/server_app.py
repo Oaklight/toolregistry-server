@@ -2,9 +2,7 @@
 
 This is the zero-dependency server behind the standalone
 ``toolregistry-server openapi`` command and the httpserver gateway backend.
-It serves the same routes and payloads as
-:func:`toolregistry_server.gateway.openapi_asgi.create_openapi_app`, without
-FastAPI.
+The gateway composes this app with the MCP, legacy SSE, and admin frontends.
 
 Routes:
 
@@ -18,8 +16,7 @@ Routes:
 
 A tool registered after the app is built is reachable without a restart:
 the route table's change listener appends one POST route to the vendored
-app's plain route list.  A removed tool keeps its route and answers 503,
-the same as the FastAPI backend's stale route.
+app's plain route list.  A removed tool keeps its route and answers 503.
 
 Example:
     ```python

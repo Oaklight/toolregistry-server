@@ -7,7 +7,7 @@ as services via OpenAPI (REST) and MCP (Model Context Protocol) interfaces.
 Main Components:
     - RouteTable: Central routing layer that bridges ToolRegistry and protocol adapters
     - registry_builder: Config loading, source registration, profile filtering
-    - adapters.openapi: OpenAPI/REST adapter using FastAPI
+    - adapters.openapi: OpenAPI/REST adapter using vendored httpserver
     - adapters.mcp: MCP adapter for LLM integration
     - auth: Authentication utilities
     - cli: Command-line interface

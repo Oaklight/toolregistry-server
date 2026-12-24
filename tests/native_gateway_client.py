@@ -1,7 +1,7 @@
 """Real-socket harness for the native gateway.
 
 The gateway no longer exposes an ASGI callable, so tests run it on an
-ephemepol loopback listener and talk to it with a normal HTTP client.  The
+ephemeral loopback listener and talk to it with a normal HTTP client.  The
 helper keeps the ``async with _client(gateway) as client`` shape the suite
 used with ``httpx.ASGITransport`` while exercising the real HTTP transport.
 """

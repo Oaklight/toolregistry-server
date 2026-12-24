@@ -120,8 +120,8 @@ def identity_header(headers: Any) -> str | None:
     """Return the reserved header a request carries, lowercased, if any.
 
     Args:
-        headers: A case-insensitive mapping (Starlette), a plain mapping, or
-            the raw ``(name, value)`` pairs of an ASGI scope.
+        headers: A case-insensitive mapping, a plain mapping, or raw
+            ``(name, value)`` byte pairs.
 
     Returns:
         The first reserved header name found, or ``None``.

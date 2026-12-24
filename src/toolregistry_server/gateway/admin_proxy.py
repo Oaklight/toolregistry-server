@@ -306,7 +306,6 @@ def _mark_drain_after_response(request: Request) -> None:
         body_state.drain_attempted = True
         body_state.streaming = True
         state["drain_after_response"] = True
-        state["admin_proxy_drain"] = True
     elif request._body_source is not None:
         # Legacy direct dispatch can supply a source without shared body state.
         request._body_source.exhausted = True
@@ -619,7 +618,7 @@ async def _read_final_response_head(
     reader: asyncio.StreamReader, timeout: float
 ) -> tuple[int, list[tuple[bytes, bytes]]]:
     """Skip a bounded number of interim responses before the final head."""
-    for _ in range(_MAX_INTERIM_RESPONSES):
+    for _ in range(_MAX_INTERIM_RESPONSES + 1):
         status, headers = await _read_response_head(reader, timeout)
         if not 100 <= status < 200 or status == 101:
             return status, headers
@@ -713,11 +712,9 @@ def _response_header_data(
     preserve_length: bool = False,
 ) -> tuple[dict[str, str], list[str], str | None]:
     """Return safe headers, repeated cookies, and the upstream content type."""
-    excluded = (
-        {name.encode("ascii") for name in _HOP_BY_HOP if name != "content-length"}
-        | _raw_connection_tokens(raw_headers)
-        | {b"set-cookie", b"content-type", b"date"}
-    )
+    excluded = {
+        name.encode("ascii") for name in _HOP_BY_HOP if name != "content-length"
+    } | _raw_connection_tokens(raw_headers)
     headers: dict[str, str] = {}
     cookies: list[str] = []
     content_type: str | None = None
@@ -962,8 +959,10 @@ async def drain_rejected_request_body(
 ) -> None:
     """Drain a rejected body within the native byte and time budgets.
 
-    ``NativeGatewayApp`` calls this after writing a proxy-selected error.  It
-    starts at ``state.pending_chunk_size`` when a chunked 413 rejected a frame,
+    The direct proxy app's ``_serve_one`` calls this after writing a
+    proxy-selected error.  A composed ``NativeGatewayApp`` owns the equivalent
+    drain in its own connection finalizer.  This starts at
+    ``state.pending_chunk_size`` when a chunked 413 rejected a frame,
     then consumes subsequent frames, the zero chunk, and all trailers.  Malformed
     or truncated input ends the best-effort drain without replacing the response.
     """
@@ -995,8 +994,8 @@ async def drain_rejected_request_body(
     ):
         pass
     finally:
-        # The finalizer attempted the pending frame even if the drain was
-        # bounded or malformed.  Never leave it for a second connection read.
+        # Record that this finalizer attempted the pending frame even when
+        # the bounded or malformed drain could not consume it.
         state.pending_chunk_size = None
 
 
@@ -1210,7 +1209,7 @@ class GatewayAdminProxyApp(App):
             return _json_error(502, f"admin panel proxy failed: {exc}")
         return None
 
-    def _upstream_response(
+    async def _upstream_response(
         self,
         writer: asyncio.StreamWriter,
         reader: asyncio.StreamReader,
@@ -1227,7 +1226,11 @@ class GatewayAdminProxyApp(App):
         response_headers, cookies, content_type = _response_header_data(
             raw_headers, preserve_length=preserve_length
         )
+        owner = _UpstreamOwner(writer, self._timeout)
         if empty:
+            # No response body will be relayed. Release the upstream before
+            # handing off the fixed response so every exit path is covered.
+            await owner.close()
             return _ProxyResponse(
                 status,
                 response_headers,
@@ -1240,7 +1243,7 @@ class GatewayAdminProxyApp(App):
                     and "Content-Length" not in response_headers
                 ),
             )
-        owner = _UpstreamOwner(writer, self._timeout)
+
         return _ProxyStreamingResponse(
             _relay_response(
                 reader,
@@ -1304,7 +1307,7 @@ class GatewayAdminProxyApp(App):
                 status, raw_headers = await _read_final_response_head(
                     reader, self._timeout
                 )
-                response = self._upstream_response(
+                response = await self._upstream_response(
                     writer, reader, method, status, raw_headers
                 )
             except _ResponseTooLarge:

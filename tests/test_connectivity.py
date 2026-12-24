@@ -1405,7 +1405,7 @@ class TestConnectivityCLI:
                 "oauth_allow_private_hosts": None,
                 "oauth_concurrency_claim": None,
                 "oauth_client_concurrency": [],
-                "backend": "fastapi",
+                "backend": "httpserver",
                 "max_body_size": 1_048_576,
                 "stream_max_body_size": 0,
                 "regex_timeout": 0.05,

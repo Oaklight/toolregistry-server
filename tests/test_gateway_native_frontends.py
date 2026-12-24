@@ -178,6 +178,16 @@ async def _raw_exchange(port: int, request: bytes) -> bytes:
         await writer.wait_closed()
 
 
+async def _wait_for_active_requests(gateway: GatewayAdapter, expected: int) -> None:
+    """Wait for the connection finalizer after the client sees a response."""
+
+    async def wait() -> None:
+        while gateway._active_requests != expected:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(wait(), timeout=5)
+
+
 def _chunked_request(path: str, payload: bytes) -> bytes:
     chunks = [payload[:5], payload[5:]]
     wire = (
@@ -288,7 +298,7 @@ async def test_replaced_stream_runs_explicit_background(route_table, hook_mode):
         expected = b"500" if hook_mode == "raise" else b"200"
         assert expected in response.split(b"\r\n", 1)[0]
         assert cleaned == ["background"]
-        assert gateway._active_requests == 0
+        await _wait_for_active_requests(gateway, 0)
     finally:
         gateway.app.shutdown()
         await task
@@ -328,7 +338,7 @@ async def test_child_replacement_discards_openapi_subscriber(route_table):
         )
         assert response.startswith(b"HTTP/1.1 200")
         assert subscribers == set()
-        assert gateway._active_requests == 0
+        await _wait_for_active_requests(gateway, 0)
     finally:
         gateway.app.shutdown()
         await task

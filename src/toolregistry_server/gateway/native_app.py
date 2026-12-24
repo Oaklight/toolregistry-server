@@ -421,7 +421,7 @@ class NativeGatewayApp(App):
             and isinstance(exc, HTTPException)
             and exc.status_code == 413
         ):
-            # The native error path has already drained the pending frame.
+            # The native error path has already attempted to drain the pending frame.
             state.pending_chunk_size = None
 
 

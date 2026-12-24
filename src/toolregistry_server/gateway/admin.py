@@ -1,7 +1,7 @@
 """Host the admin panel as the gateway's ``admin`` frontend.
 
 The :class:`toolregistry_server.admin.AdminServer` is a threaded HTTP server,
-not an ASGI application.  The gateway therefore starts it on a loopback
+separate from the native gateway app.  The gateway starts it on a loopback
 ephemeral port and reverse-proxies the admin frontend to it.  Externally
 there is still one process and one port: the panel is reachable only through
 the gateway path (``/admin`` by default), and the internal listener never
@@ -98,7 +98,7 @@ _MCP_TRANSPORT_ALIASES = {"http": "streamable-http"}
 _PANEL_BIND_HOST = "127.0.0.1"
 
 #: Headers that state where a request came from.  The gateway is the edge,
-#: so it replaces a client-supplied value with what the ASGI scope saw
+#: so it replaces a client-supplied value with the native request metadata
 #: instead of forwarding the client's claim.  RFC 7239 ``Forwarded`` is
 #: stripped too, but not replaced: the panel does not read it.
 _FORWARDED_HEADERS = frozenset(

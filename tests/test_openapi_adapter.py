@@ -1,8 +1,7 @@
 """Contract tests for the standalone OpenAPI server.
 
-The standalone command runs on the vendored httpserver; the FastAPI
-assembly is gateway-only and is tested in
-``tests/test_gateway_openapi_asgi.py``.
+The standalone command and the gateway OpenAPI frontend run on the vendored
+httpserver.
 """
 
 import asyncio
@@ -953,7 +952,7 @@ class TestBackendSelection:
         assert isinstance(adapter.app, App)
 
     def test_cli_has_no_backend_flag(self) -> None:
-        """The FastAPI backend moved to the gateway; the flag is gone."""
+        """The standalone parser has no backend selector."""
         from toolregistry_server.cli import CLI
 
         parser = CLI().create_parser()
@@ -961,7 +960,7 @@ class TestBackendSelection:
             parser.parse_args(["openapi", "--backend", "httpserver"])
 
     def test_cli_has_no_reload_flag(self) -> None:
-        """Auto-reload was a uvicorn feature and is gateway-only now."""
+        """The standalone parser has no auto-reload flag."""
         from toolregistry_server.cli import CLI
 
         parser = CLI().create_parser()
