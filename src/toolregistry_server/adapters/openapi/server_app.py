@@ -572,6 +572,49 @@ def _stream_execution(
     )
 
 
+async def _json_execution(
+    route_table,
+    current,
+    tool_name,
+    arguments,
+    request,
+    client_limiter,
+    tool_timeout,
+    principal_resolver,
+):
+    result, failure = await _execute_http(
+        route_table,
+        current,
+        tool_name,
+        arguments,
+        request,
+        client_limiter,
+        tool_timeout,
+    )
+    if failure is not None:
+        return failure
+
+    result = _filtered_result(request, tool_name, result, principal_resolver)
+
+    try:
+        # Compact separators and no ASCII escaping match FastAPI's
+        # JSONResponse byte for byte.
+        body = encode_tool_result(result)
+    except (TypeError, ValueError):
+        # ``json.dumps`` raises TypeError for a value with no JSON
+        # projection and ValueError for a circular reference.  Keep the
+        # exception text in the log; a custom ``to_dict`` / ``model_dump``
+        # may raise with data in the message.  The client gets a stable
+        # reason.
+        logger.error(
+            "Tool result is not serialisable",
+            tool=tool_name,
+            exception=traceback.format_exc(),
+        )
+        return _error(500, f"Tool '{tool_name}' result is not serialisable")
+    return Response(body, content_type="application/json; charset=utf-8")
+
+
 def _make_tool_handler(
     route_table: RouteTable,
     tool_name: str,
@@ -658,7 +701,7 @@ def _make_tool_handler(
                 tool_timeout,
             )
 
-        result, failure = await _execute_http(
+        return await _json_execution(
             route_table,
             current,
             tool_name,
@@ -666,29 +709,8 @@ def _make_tool_handler(
             request,
             client_limiter,
             tool_timeout,
+            principal_resolver,
         )
-        if failure is not None:
-            return failure
-
-        result = _filtered_result(request, tool_name, result, principal_resolver)
-
-        try:
-            # Compact separators and no ASCII escaping match FastAPI's
-            # JSONResponse byte for byte.
-            body = encode_tool_result(result)
-        except (TypeError, ValueError):
-            # ``json.dumps`` raises TypeError for a value with no JSON
-            # projection and ValueError for a circular reference.  Keep the
-            # exception text in the log; a custom ``to_dict`` / ``model_dump``
-            # may raise with data in the message.  The client gets a stable
-            # reason.
-            logger.error(
-                "Tool result is not serialisable",
-                tool=tool_name,
-                exception=traceback.format_exc(),
-            )
-            return _error(500, f"Tool '{tool_name}' result is not serialisable")
-        return Response(body, content_type="application/json; charset=utf-8")
 
     return _handler
 
