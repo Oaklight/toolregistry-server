@@ -67,7 +67,7 @@ pip install toolregistry-server[regex]
 pip install toolregistry-server[all]
 ```
 
-The base dependency is `toolregistry>=0.22.0,<1.0.0`. The `openapi`,
+The base dependency is `toolregistry>=0.23.0,<1.0.0`. The `openapi`,
 `gateway` and `mcp` extras are empty compatibility extras, and `all` installs
 no third-party package: the MCP server runs on the vendored native
 implementation. The `mcp-sdk` extra installs the official `mcp>=1.22,<3`
