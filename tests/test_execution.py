@@ -260,11 +260,13 @@ def progressive_tool(_ctx: ExecutionContext) -> str:
     return "final"
 
 
-def _serve(**kwargs):
+def _serve(*, extra_tool=None, **kwargs):
     registry = ToolRegistry()
     registry.register(ctx_tool)
     registry.register(nap)
     registry.register(progressive_tool)
+    if extra_tool is not None:
+        registry.register(extra_tool)
     table = RouteTable(registry)
     table.refresh_all()
     app = create_httpserver_app(table, **kwargs)
@@ -368,5 +370,56 @@ def test_openapi_progress_stream():
         assert "event: final" in body
         assert body.index("event: progress") < body.index("event: final")
         assert '"final"' in body
+    finally:
+        app.shutdown()
+
+
+def test_stream_disconnect_cancels_tool():
+    cancelled = threading.Event()
+
+    def streaming(_ctx: ExecutionContext) -> str:
+        """Report progress until the client disconnects."""
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if _ctx.cancelled:
+                cancelled.set()
+                return "cancelled"
+            _ctx.report_progress(0.5, "working")
+            time.sleep(0.03)
+        return "expired"
+
+    app, url, table = _serve(extra_tool=streaming)
+    try:
+        req = urllib.request.Request(
+            url + table.get_route("streaming").path,
+            data=b"{}",
+            headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as response:
+            assert response.readline() == b"event: progress\n"
+        assert cancelled.wait(3), "disconnect did not cancel execution"
+    finally:
+        app.shutdown()
+
+
+def test_stream_overflow_and_terminal():
+    def burst(_ctx: ExecutionContext) -> str:
+        """Produce more events than the observation buffer."""
+        for i in range(500):
+            _ctx.report_progress(i / 500, str(i))
+        return "done"
+
+    app, url, table = _serve(extra_tool=burst)
+    try:
+        req = urllib.request.Request(
+            url + table.get_route("burst").path,
+            data=b"{}",
+            headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as response:
+            body = response.read().decode()
+        assert "event: gap" in body
+        assert body.count("event: final") == 1
+        assert body.endswith('data: "done"\n\n')
     finally:
         app.shutdown()
