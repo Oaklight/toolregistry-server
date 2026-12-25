@@ -321,3 +321,23 @@ def test_openapi_busy_client_is_429():
         assert results == [200]
     finally:
         app.shutdown()
+
+
+def test_route_progress_observer():
+    events = []
+
+    def handler(_ctx: ExecutionContext):
+        _ctx.report_progress(0.5, "working")
+        _ctx.report_result("partial")
+        return "final"
+
+    out = run(
+        execute_route(
+            _route(handler), {}, registry=_Registry(), on_progress=events.append
+        )
+    )
+    assert out.result == "final"
+    assert [(e.kind, e.detail) for e in events] == [
+        ("progress", None),
+        ("result", "partial"),
+    ]

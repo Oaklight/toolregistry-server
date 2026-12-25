@@ -180,9 +180,13 @@ async def _run(
     prepare: Prepare | None,
     timeout: float | None,
     flight: _Flight,
+    on_progress: Callable[[Any], None] | None = None,
 ) -> Any:
     handler, arguments = _resolve(route, arguments, session_ctx, sessions, prepare)
     ctx = _new_context()
+    unsubscribe = None
+    if ctx is not None and on_progress is not None:
+        unsubscribe = ctx._add_progress_listener(on_progress)
     task = asyncio.ensure_future(_call(route, handler, arguments, ctx, flight))
     try:
         if timeout is None:
@@ -199,6 +203,9 @@ async def _run(
         task.cancel()
         _request_cancel(ctx)
         raise
+    finally:
+        if callable(unsubscribe):
+            unsubscribe()
 
 
 def _defer_release(stack: contextlib.AsyncExitStack, worker: Future[Any]) -> None:
@@ -251,6 +258,7 @@ async def execute_route(
     limiter: ClientLimiter | None = None,
     timeout: float | None = None,
     prepare: Prepare | None = None,
+    on_progress: Callable[[Any], None] | None = None,
 ) -> RouteExecution:
     """Execute one tool route and record the call.
 
@@ -294,7 +302,15 @@ async def execute_route(
             started = time.monotonic()
         executed = True
         result = await _run(
-            route, name, arguments, session_ctx, sessions, prepare, timeout, flight
+            route,
+            name,
+            arguments,
+            session_ctx,
+            sessions,
+            prepare,
+            timeout,
+            flight,
+            on_progress,
         )
         return RouteExecution(result, started)
     except BaseException as exc:
