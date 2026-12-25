@@ -18,6 +18,7 @@ import threading
 import time
 import traceback
 import weakref
+from collections import deque
 from collections.abc import Mapping
 from typing import Any, Literal
 
@@ -670,6 +671,76 @@ def _execution_error_response(tool_name: str) -> dict[str, Any]:
     }
 
 
+@contextlib.asynccontextmanager
+async def _progress_observer(server, context, tool_name):
+    token = context.meta.get("progressToken")
+    if (
+        not isinstance(token, (str, int))
+        or isinstance(token, bool)
+        or context.session_id is None
+        or context.session is None
+        or tool_name == DISCOVERY_TOOL_NAME
+    ):
+        yield None
+        return
+    pending = deque(maxlen=64)
+    lock = threading.Lock()
+    finished = asyncio.Event()
+
+    def observe(report):
+        if getattr(report, "kind", "progress") != "progress":
+            return
+        if report.fraction is None:
+            return
+        with lock:
+            pending.append(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "notifications/progress",
+                    "params": {
+                        "progressToken": token,
+                        "progress": report.fraction,
+                        "total": 1,
+                        "message": report.message,
+                    },
+                }
+            )
+
+    async def publish():
+        while True:
+            with lock:
+                batch = list(pending)
+                pending.clear()
+            for notification in batch:
+                await _deliver_progress(server, context, notification)
+            if finished.is_set():
+                with lock:
+                    if not pending:
+                        return
+            await asyncio.sleep(0.01)
+
+    publisher = asyncio.create_task(publish())
+    try:
+        yield observe
+    finally:
+        finished.set()
+        try:
+            await asyncio.wait_for(publisher, timeout=1)
+        except Exception:
+            logger.warning("MCP progress delivery failed", exc_info=True)
+
+
+async def _deliver_progress(server, context, notification):
+    owner = context.session.owner
+    if await server.notify_session(context.session_id, notification, owner=owner):
+        return
+    for transport in server._native_transports:
+        if await transport.notify_session(
+            context.session_id, notification, owner=owner
+        ):
+            return
+
+
 def create_native_mcp_server(
     route_table: Any,
     name: str = "ToolRegistry-Server",
@@ -733,59 +804,7 @@ def create_native_mcp_server(
         token = session_context_var.set(session_ctx)
         try:
             try:
-                progress_token = context.meta.get("progressToken")
-                loop = asyncio.get_running_loop()
-                pending = []
-                progress_lock = threading.Lock()
-
-                def observe(report):
-                    if getattr(report, "kind", "progress") != "progress":
-                        return
-                    fraction = report.fraction
-                    if fraction is None:
-                        return
-                    with progress_lock:
-                        if len(pending) >= 64:
-                            pending.pop(0)
-                        pending.append(
-                            {
-                                "jsonrpc": "2.0",
-                                "method": "notifications/progress",
-                                "params": {
-                                    "progressToken": progress_token,
-                                    "progress": fraction,
-                                    "total": 1,
-                                    "message": report.message,
-                                },
-                            }
-                        )
-
-                async def publish():
-                    while True:
-                        with progress_lock:
-                            batch = pending[:]
-                            pending.clear()
-                        for notification in batch:
-                            owner = context.session.owner
-                            if not await server.notify_session(
-                                context.session_id, notification, owner=owner
-                            ):
-                                for transport in server._native_transports:
-                                    if await transport.notify_session(
-                                        context.session_id, notification, owner=owner
-                                    ):
-                                        break
-                        await asyncio.sleep(0.01)
-
-                publisher = None
-                if (
-                    isinstance(progress_token, (str, int))
-                    and context.session_id is not None
-                    and context.session is not None
-                    and tool_name != DISCOVERY_TOOL_NAME
-                ):
-                    publisher = loop.create_task(publish())
-                try:
+                async with _progress_observer(server, context, tool_name) as observe:
                     execution = await execute_route(
                         route,
                         arguments,
@@ -797,13 +816,8 @@ def create_native_mcp_server(
                         limiter=client_limiter,
                         timeout=tool_timeout,
                         prepare=make_mcp_prepare(route, route_table.registry),
-                        on_progress=observe if publisher is not None else None,
+                        on_progress=observe,
                     )
-                finally:
-                    if publisher is not None:
-                        await asyncio.sleep(0.02)
-                        publisher.cancel()
-                        await asyncio.gather(publisher, return_exceptions=True)
                 return _tool_response(
                     route, tool_name, execution.result, principal_resolver, principal
                 )
