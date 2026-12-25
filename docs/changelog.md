@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-25
+
+### Added
+
+- **Shared route observation**: `execute_route(..., on_progress=...)` observes Core progress and partial results and unsubscribes on completion, error, timeout or transport cancellation.
+- **Opt-in OpenAPI execution SSE**: a tool `POST` whose `Accept` header includes `text/event-stream` receives `progress` and `result` events, `gap` notifications when the bounded queue drops events, and one terminal `final` or `error` event. Requests without that header retain the normal JSON response.
+- **MCP progress notifications**: a valid client `progressToken` with a deliverable session maps fractional Core progress to `notifications/progress`, preserving the token and using `total: 1`; delivery is drained before completion on a best-effort basis.
+- **Acceptance coverage**: real HTTP disconnect cancellation, bounded-queue overflow/gap behavior and exactly one terminal result (#315, #316).
+
+### Changed
+
+- **Core floor raised to `toolregistry>=0.23.0,<1.0.0`** for the complete progressive-result contract. Transport observers are isolated from route execution; MCP delivery uses the owning session/transport and OpenAPI JSON serialization remains separate.
+
+### Compatibility and limits
+
+- MCP calls without a progress token retain existing behavior. Arbitrary partial results are not standard MCP notifications; indeterminate progress (`fraction=None`) and partial-result reports are not mapped to MCP progress.
+- HTTP execution observation uses a bounded queue of 64 entries, not a byte budget. Partial results are not durable or lossless. Disconnect cancels the route task and requests cooperative cancellation; a synchronous tool that cannot be killed retains its worker/slot until it returns.
+- Authentication, authorization, multi-tenancy, protocol framing, per-client limits and timeout policy remain Server responsibilities.
+
+### Validation
+
+- Lambda10 against Core master `e63d325`: **2380 passed, 57 skipped**; Core-master canary **278 passed, 4 skipped**; targeted disconnect/progress/async/cancellation **35/35** over five repetitions. Published Core 0.23.0 wheel independently passed **2606 tests, 16 skipped**.
+
+
 ## [0.11.0] - 2026-12-24
 
 ### Changed

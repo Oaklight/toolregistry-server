@@ -163,6 +163,21 @@ curl -X POST http://localhost:8000/calculator/evaluate \
 {"result": 14}
 ```
 
+### Execution progress over SSE
+
+A tool `POST` normally returns JSON. To observe execution, send `Accept: text/event-stream` with the same JSON request:
+
+```bash
+curl -N -X POST http://localhost:8000/calculator/evaluate \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: text/event-stream' \
+  -d '{"expression": "2 + 3 * 4"}'
+```
+
+The stream can contain `progress` and `result` events, a `gap` event reporting how many events were dropped, and exactly one terminal `final` or `error` event. The observation queue holds 64 entries, not a byte budget; partial results are not durable or lossless. Requests without the SSE `Accept` header keep the existing JSON behavior.
+
+Disconnecting cancels the route task and requests cooperative `_ctx` cancellation. A synchronous tool that cannot be killed keeps its worker and concurrency slot until it returns. Authentication, authorization, per-client limits and timeout policy are unchanged.
+
 ## Tools Metadata Endpoint
 
 `GET /tools` returns all available tools with their schemas:

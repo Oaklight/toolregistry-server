@@ -15,6 +15,12 @@ The adapter:
 - Handles async and sync tools transparently
 - Provides both blocking (`run`) and async (`run_async`) entry points
 
+## Execution Progress
+
+When a client supplies a valid `progressToken` and its session can deliver notifications, fractional Core progress is sent as `notifications/progress` with the original token, `total: 1`, and the report message. Delivery is drained before completion on a best-effort basis.
+
+Calls without a progress token behave as before. Indeterminate progress (`fraction=None`) and arbitrary partial-result reports are not mapped to standard MCP progress notifications.
+
 ## Server Identity and Instructions
 
 `initialize` reports `serverInfo.version` as the installed `toolregistry-server` version. Embedders that brand the server keep their own version instead: `App` and the CLI forward `ServerIdentity.version`, so the Hub advertises the Hub version.
