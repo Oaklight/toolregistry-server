@@ -32,12 +32,12 @@ keywords = [
     "agentic-ai",
     "toolregistry",
 ]
-# Core 0.22.2 is the floor.  0.22.1 hides `_ctx` from tool schemas and injects
-# the execution context on every entry point, and the server relies on that.
+# Core 0.23.0 is the floor: it provides the complete progressive-result
+# contract and execution facades used by the OpenAPI and MCP transports.
 # The server also imports the post-layout module paths (`toolregistry.tools.*`,
 # `toolregistry.transport.*`, `toolregistry.executor.*`), uses
 # `ToolConfig.tool_parameters`, and relies on the gateway admin contract.
-dependencies = ["toolregistry>=0.22.2,<1.0.0"]
+dependencies = ["toolregistry>=0.23.0,<1.0.0"]
 
 [project.optional-dependencies]
 # The standalone ``openapi`` command runs on the vendored httpserver, and its
@@ -84,7 +84,7 @@ toolregistry-server = "toolregistry_server.cli:main"
 Documentation = "https://toolregistry-server.readthedocs.io"
 Repository = "https://github.com/Oaklight/toolregistry-server"
 Issues = "https://github.com/Oaklight/toolregistry-server/issues"
-Changelog = "https://github.com/Oaklight/toolregistry-server/blob/main/CHANGELOG.md"
+Changelog = "https://github.com/Oaklight/toolregistry-server/blob/docs_en/docs/changelog.md"
 
 [tool.setuptools.dynamic]
 version = { attr = "toolregistry_server.__version__" }
