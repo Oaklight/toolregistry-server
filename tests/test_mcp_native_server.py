@@ -778,3 +778,36 @@ def test_unknown_content_block_degrades_to_text_without_logger_error():
     assert multimodal is False
     assert content[0]["type"] == "text"
     assert "video" in content[0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_progress_observer_drains_before_return():
+    from types import SimpleNamespace
+
+    from toolregistry_server.adapters.mcp.native_server import _progress_observer
+
+    _, server = _server_with_session_tool()
+    try:
+        sid = server.create_session(_HANDSHAKE_VERSION, owner="stdio-owner")
+        session = server.get_session(sid, owner="stdio-owner")
+        delivered = []
+        session.stdio_delivery = lambda message: delivered.append(message) or True
+        context = SimpleNamespace(
+            meta={"progressToken": "p"}, session_id=sid, session=session
+        )
+        async with _progress_observer(server, context, "tool") as observe:
+            observe(SimpleNamespace(fraction=0.5, message="working", kind="progress"))
+        assert delivered == [
+            {
+                "jsonrpc": "2.0",
+                "method": "notifications/progress",
+                "params": {
+                    "progressToken": "p",
+                    "progress": 0.5,
+                    "total": 1,
+                    "message": "working",
+                },
+            }
+        ]
+    finally:
+        await server.aclose()

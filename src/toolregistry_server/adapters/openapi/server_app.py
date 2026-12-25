@@ -40,6 +40,7 @@ import re
 import tempfile
 import threading
 import traceback
+from collections import deque
 from collections.abc import Callable
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
@@ -443,6 +444,7 @@ async def _execute_http(
     request: Any,
     client_limiter: ClientLimiter | None,
     tool_timeout: float | None,
+    on_progress: Callable[[Any], None] | None = None,
 ) -> tuple[Any, Response | None]:
     """Run one route through ``execute_route`` and map failures to HTTP.
 
@@ -458,6 +460,7 @@ async def _execute_http(
             principal=getattr(request.state, "principal", None),
             limiter=client_limiter,
             timeout=tool_timeout,
+            on_progress=on_progress,
         )
     except ClientBusyTimeout as exc:
         return None, _error(429, str(exc))
@@ -474,6 +477,142 @@ async def _execute_http(
         )
         return None, _error(500, f"Tool '{tool_name}' execution failed")
     return execution.result, None
+
+
+def _terminal_frame(result, failure):
+    if failure is not None:
+        return (
+            "event: error\ndata: "
+            + json.dumps({"status": failure.status_code})
+            + "\n\n"
+        )
+    try:
+        return "event: final\ndata: " + encode_tool_result(result) + "\n\n"
+    except (TypeError, ValueError):
+        return 'event: error\ndata: {"status":500}\n\n'
+
+
+def _wants_stream(request, tool_name):
+    return (
+        "text/event-stream" in request.headers.get("accept", "").lower()
+        and tool_name != DISCOVERY_TOOL_NAME
+    )
+
+
+def _progress_frame(report):
+    try:
+        frame = json.dumps(
+            {
+                "fraction": report.fraction,
+                "message": report.message,
+                "detail": report.detail,
+            },
+            ensure_ascii=False,
+        )
+    except (TypeError, ValueError):
+        return None
+    return getattr(report, "kind", "progress"), frame
+
+
+def _stream_execution(
+    route_table, current, tool_name, arguments, request, client_limiter, tool_timeout
+):
+    async def generate():
+        pending = deque(maxlen=64)
+        lock = threading.Lock()
+        dropped = 0
+
+        def observe(report):
+            nonlocal dropped
+            frame = _progress_frame(report)
+            if frame is None:
+                return
+            with lock:
+                dropped += int(len(pending) == pending.maxlen)
+                pending.append(frame)
+
+        task = asyncio.create_task(
+            _execute_http(
+                route_table,
+                current,
+                tool_name,
+                arguments,
+                request,
+                client_limiter,
+                tool_timeout,
+                observe,
+            )
+        )
+        try:
+            while True:
+                with lock:
+                    batch = list(pending)
+                    pending.clear()
+                    lost, dropped = dropped, 0
+                if lost:
+                    yield f"event: gap\ndata: {lost}\n\n"
+                for kind, frame in batch:
+                    yield f"event: {kind}\ndata: {frame}\n\n"
+                if task.done():
+                    with lock:
+                        if not pending:
+                            break
+                await asyncio.sleep(0.01)
+            result, failure = await task
+            yield _terminal_frame(result, failure)
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    return StreamingResponse(
+        generate(),
+        content_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+async def _json_execution(
+    route_table,
+    current,
+    tool_name,
+    arguments,
+    request,
+    client_limiter,
+    tool_timeout,
+    principal_resolver,
+):
+    result, failure = await _execute_http(
+        route_table,
+        current,
+        tool_name,
+        arguments,
+        request,
+        client_limiter,
+        tool_timeout,
+    )
+    if failure is not None:
+        return failure
+
+    result = _filtered_result(request, tool_name, result, principal_resolver)
+
+    try:
+        # Compact separators and no ASCII escaping match FastAPI's
+        # JSONResponse byte for byte.
+        body = encode_tool_result(result)
+    except (TypeError, ValueError):
+        # ``json.dumps`` raises TypeError for a value with no JSON
+        # projection and ValueError for a circular reference.  Keep the
+        # exception text in the log; a custom ``to_dict`` / ``model_dump``
+        # may raise with data in the message.  The client gets a stable
+        # reason.
+        logger.error(
+            "Tool result is not serialisable",
+            tool=tool_name,
+            exception=traceback.format_exc(),
+        )
+        return _error(500, f"Tool '{tool_name}' result is not serialisable")
+    return Response(body, content_type="application/json; charset=utf-8")
 
 
 def _make_tool_handler(
@@ -551,7 +690,18 @@ def _make_tool_handler(
         if failure is not None:
             return failure
 
-        result, failure = await _execute_http(
+        if _wants_stream(request, tool_name):
+            return _stream_execution(
+                route_table,
+                current,
+                tool_name,
+                arguments,
+                request,
+                client_limiter,
+                tool_timeout,
+            )
+
+        return await _json_execution(
             route_table,
             current,
             tool_name,
@@ -559,29 +709,8 @@ def _make_tool_handler(
             request,
             client_limiter,
             tool_timeout,
+            principal_resolver,
         )
-        if failure is not None:
-            return failure
-
-        result = _filtered_result(request, tool_name, result, principal_resolver)
-
-        try:
-            # Compact separators and no ASCII escaping match FastAPI's
-            # JSONResponse byte for byte.
-            body = encode_tool_result(result)
-        except (TypeError, ValueError):
-            # ``json.dumps`` raises TypeError for a value with no JSON
-            # projection and ValueError for a circular reference.  Keep the
-            # exception text in the log; a custom ``to_dict`` / ``model_dump``
-            # may raise with data in the message.  The client gets a stable
-            # reason.
-            logger.error(
-                "Tool result is not serialisable",
-                tool=tool_name,
-                exception=traceback.format_exc(),
-            )
-            return _error(500, f"Tool '{tool_name}' result is not serialisable")
-        return Response(body, content_type="application/json; charset=utf-8")
 
     return _handler
 

@@ -14,9 +14,11 @@ import contextvars
 import copy
 import hashlib
 import json
+import threading
 import time
 import traceback
 import weakref
+from collections import deque
 from collections.abc import Mapping
 from typing import Any, Literal
 
@@ -669,6 +671,76 @@ def _execution_error_response(tool_name: str) -> dict[str, Any]:
     }
 
 
+@contextlib.asynccontextmanager
+async def _progress_observer(server, context, tool_name):
+    token = context.meta.get("progressToken")
+    if (
+        not isinstance(token, (str, int))
+        or isinstance(token, bool)
+        or context.session_id is None
+        or context.session is None
+        or tool_name == DISCOVERY_TOOL_NAME
+    ):
+        yield None
+        return
+    pending = deque(maxlen=64)
+    lock = threading.Lock()
+    finished = asyncio.Event()
+
+    def observe(report):
+        if getattr(report, "kind", "progress") != "progress":
+            return
+        if report.fraction is None:
+            return
+        with lock:
+            pending.append(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "notifications/progress",
+                    "params": {
+                        "progressToken": token,
+                        "progress": report.fraction,
+                        "total": 1,
+                        "message": report.message,
+                    },
+                }
+            )
+
+    async def publish():
+        while True:
+            with lock:
+                batch = list(pending)
+                pending.clear()
+            for notification in batch:
+                await _deliver_progress(server, context, notification)
+            if finished.is_set():
+                with lock:
+                    if not pending:
+                        return
+            await asyncio.sleep(0.01)
+
+    publisher = asyncio.create_task(publish())
+    try:
+        yield observe
+    finally:
+        finished.set()
+        try:
+            await asyncio.wait_for(publisher, timeout=1)
+        except Exception:
+            logger.warning("MCP progress delivery failed", exc_info=True)
+
+
+async def _deliver_progress(server, context, notification):
+    owner = context.session.owner
+    if await server.notify_session(context.session_id, notification, owner=owner):
+        return
+    for transport in server._native_transports:
+        if await transport.notify_session(
+            context.session_id, notification, owner=owner
+        ):
+            return
+
+
 def create_native_mcp_server(
     route_table: Any,
     name: str = "ToolRegistry-Server",
@@ -732,18 +804,20 @@ def create_native_mcp_server(
         token = session_context_var.set(session_ctx)
         try:
             try:
-                execution = await execute_route(
-                    route,
-                    arguments,
-                    registry=route_table.registry,
-                    tool_name=tool_name,
-                    principal=principal,
-                    session_ctx=session_ctx,
-                    sessions=sessions,
-                    limiter=client_limiter,
-                    timeout=tool_timeout,
-                    prepare=make_mcp_prepare(route, route_table.registry),
-                )
+                async with _progress_observer(server, context, tool_name) as observe:
+                    execution = await execute_route(
+                        route,
+                        arguments,
+                        registry=route_table.registry,
+                        tool_name=tool_name,
+                        principal=principal,
+                        session_ctx=session_ctx,
+                        sessions=sessions,
+                        limiter=client_limiter,
+                        timeout=tool_timeout,
+                        prepare=make_mcp_prepare(route, route_table.registry),
+                        on_progress=observe,
+                    )
                 return _tool_response(
                     route, tool_name, execution.result, principal_resolver, principal
                 )

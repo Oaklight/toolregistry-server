@@ -253,10 +253,18 @@ def _no_signal_handlers(monkeypatch):
         monkeypatch.setattr(cls, "add_signal_handler", lambda *a, **k: None)
 
 
+def progressive_tool(_ctx: ExecutionContext) -> str:
+    """Emit progress and return a final value."""
+    _ctx.report_progress(0.5, "working")
+    time.sleep(0.15)
+    return "final"
+
+
 def _serve(**kwargs):
     registry = ToolRegistry()
     registry.register(ctx_tool)
     registry.register(nap)
+    registry.register(progressive_tool)
     table = RouteTable(registry)
     table.refresh_all()
     app = create_httpserver_app(table, **kwargs)
@@ -319,5 +327,46 @@ def test_openapi_busy_client_is_429():
         first.join()
         assert status == 429
         assert results == [200]
+    finally:
+        app.shutdown()
+
+
+def test_route_progress_observer():
+    events = []
+
+    def handler(_ctx: ExecutionContext):
+        _ctx.report_progress(0.5, "working")
+        if hasattr(_ctx, "report_result"):
+            _ctx.report_result("partial")
+        return "final"
+
+    out = run(
+        execute_route(
+            _route(handler), {}, registry=_Registry(), on_progress=events.append
+        )
+    )
+    assert out.result == "final"
+    assert getattr(events[0], "kind", "progress") == "progress"
+    if hasattr(ExecutionContext, "report_result"):
+        assert events[1].kind == "result"
+        assert events[1].detail == "partial"
+
+
+def test_openapi_progress_stream():
+    app, url, table = _serve()
+    try:
+        req = urllib.request.Request(
+            url + table.get_route("progressive_tool").path,
+            data=b"{}",
+            headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            assert resp.headers.get_content_type() == "text/event-stream"
+            body = resp.read().decode()
+        assert "event: progress" in body
+        assert "event: final" in body
+        assert body.index("event: progress") < body.index("event: final")
+        assert '"final"' in body
     finally:
         app.shutdown()
