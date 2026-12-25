@@ -151,6 +151,21 @@ curl -X POST http://localhost:8000/calculator/evaluate \
 {"result": 14}
 ```
 
+### 通过 SSE 观察执行进度
+
+工具 `POST` 默认返回 JSON。如需观察执行过程，可在相同 JSON 请求中添加 `Accept: text/event-stream`：
+
+```bash
+curl -N -X POST http://localhost:8000/calculator/evaluate \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: text/event-stream' \
+  -d '{"expression": "2 + 3 * 4"}'
+```
+
+流中可包含 `progress`、`result` 事件、报告丢失事件数量的 `gap` 事件，以及唯一的终止 `final` 或 `error` 事件。观察队列容量为 64 条，不是字节预算；部分结果不是持久或无损日志。请求未包含 SSE `Accept` 头时，仍保持现有 JSON 行为。
+
+断连会取消路由任务并请求协作式 `_ctx` 取消。无法终止的同步工具会保留 worker 和并发槽位直到返回。认证、授权、单客户端限制和超时策略不变。
+
 ## 工具元数据端点
 
 `GET /tools` 返回所有可用工具及其模式：

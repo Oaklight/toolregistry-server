@@ -14,6 +14,12 @@ MCP 适配器通过 [模型上下文协议](https://modelcontextprotocol.io/) �
 - 透明处理异步和同步工具
 - 提供阻塞式 (`run`) 和异步 (`run_async`) 两种入口
 
+## 执行进度
+
+客户端提供有效 `progressToken` 且其会话可以投递通知时，Core 的分数进度会作为 `notifications/progress` 发送，保留原 token，使用 `total: 1` 并附带报告消息。完成前会尽力排空投递。
+
+没有进度 token 的调用行为不变。不确定进度（`fraction=None`）和任意部分结果报告不会映射为标准 MCP 进度通知。
+
 ## 服务器标识与使用说明
 
 `initialize` 的 `serverInfo.version` 报告当前安装的 `toolregistry-server` 版本。需要自定义品牌的嵌入方会保留自己的版本：`App` 与 CLI 会转发 `ServerIdentity.version`，因此 Hub 声明的是 Hub 的版本。
