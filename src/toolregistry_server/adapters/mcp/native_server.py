@@ -14,6 +14,7 @@ import contextvars
 import copy
 import hashlib
 import json
+import threading
 import time
 import traceback
 import weakref
@@ -732,18 +733,77 @@ def create_native_mcp_server(
         token = session_context_var.set(session_ctx)
         try:
             try:
-                execution = await execute_route(
-                    route,
-                    arguments,
-                    registry=route_table.registry,
-                    tool_name=tool_name,
-                    principal=principal,
-                    session_ctx=session_ctx,
-                    sessions=sessions,
-                    limiter=client_limiter,
-                    timeout=tool_timeout,
-                    prepare=make_mcp_prepare(route, route_table.registry),
-                )
+                progress_token = context.meta.get("progressToken")
+                loop = asyncio.get_running_loop()
+                pending = []
+                progress_lock = threading.Lock()
+
+                def observe(report):
+                    if getattr(report, "kind", "progress") != "progress":
+                        return
+                    fraction = report.fraction
+                    if fraction is None:
+                        return
+                    with progress_lock:
+                        if len(pending) >= 64:
+                            pending.pop(0)
+                        pending.append(
+                            {
+                                "jsonrpc": "2.0",
+                                "method": "notifications/progress",
+                                "params": {
+                                    "progressToken": progress_token,
+                                    "progress": fraction,
+                                    "total": 1,
+                                    "message": report.message,
+                                },
+                            }
+                        )
+
+                async def publish():
+                    while True:
+                        with progress_lock:
+                            batch = pending[:]
+                            pending.clear()
+                        for notification in batch:
+                            owner = context.session.owner
+                            if not await server.notify_session(
+                                context.session_id, notification, owner=owner
+                            ):
+                                for transport in server._native_transports:
+                                    if await transport.notify_session(
+                                        context.session_id, notification, owner=owner
+                                    ):
+                                        break
+                        await asyncio.sleep(0.01)
+
+                publisher = None
+                if (
+                    isinstance(progress_token, (str, int))
+                    and context.session_id is not None
+                    and context.session is not None
+                    and tool_name != DISCOVERY_TOOL_NAME
+                ):
+                    publisher = loop.create_task(publish())
+                try:
+                    execution = await execute_route(
+                        route,
+                        arguments,
+                        registry=route_table.registry,
+                        tool_name=tool_name,
+                        principal=principal,
+                        session_ctx=session_ctx,
+                        sessions=sessions,
+                        limiter=client_limiter,
+                        timeout=tool_timeout,
+                        prepare=make_mcp_prepare(route, route_table.registry),
+                        on_progress=observe if publisher is not None else None,
+                    )
+                finally:
+                    if publisher is not None:
+                        await asyncio.sleep(0.02)
+                        publisher.cancel()
+                        await asyncio.gather(publisher, return_exceptions=True)
                 return _tool_response(
                     route, tool_name, execution.result, principal_resolver, principal
                 )

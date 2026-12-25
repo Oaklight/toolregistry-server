@@ -40,6 +40,7 @@ import re
 import tempfile
 import threading
 import traceback
+from collections import deque
 from collections.abc import Callable
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
@@ -443,6 +444,7 @@ async def _execute_http(
     request: Any,
     client_limiter: ClientLimiter | None,
     tool_timeout: float | None,
+    on_progress: Callable[[Any], None] | None = None,
 ) -> tuple[Any, Response | None]:
     """Run one route through ``execute_route`` and map failures to HTTP.
 
@@ -458,6 +460,7 @@ async def _execute_http(
             principal=getattr(request.state, "principal", None),
             limiter=client_limiter,
             timeout=tool_timeout,
+            on_progress=on_progress,
         )
     except ClientBusyTimeout as exc:
         return None, _error(429, str(exc))
@@ -550,6 +553,88 @@ def _make_tool_handler(
         )
         if failure is not None:
             return failure
+
+        if (
+            "text/event-stream" in request.headers.get("accept", "").lower()
+            and tool_name != DISCOVERY_TOOL_NAME
+        ):
+
+            async def generate():
+                pending = deque(maxlen=64)
+                lock = threading.Lock()
+                dropped = 0
+
+                def observe(report):
+                    nonlocal dropped
+                    try:
+                        frame = json.dumps(
+                            {
+                                "fraction": report.fraction,
+                                "message": report.message,
+                                "detail": report.detail,
+                            },
+                            ensure_ascii=False,
+                        )
+                    except (TypeError, ValueError):
+                        return
+                    with lock:
+                        if len(pending) == pending.maxlen:
+                            dropped += 1
+                        pending.append((getattr(report, "kind", "progress"), frame))
+
+                task = asyncio.create_task(
+                    _execute_http(
+                        route_table,
+                        current,
+                        tool_name,
+                        arguments,
+                        request,
+                        client_limiter,
+                        tool_timeout,
+                        observe,
+                    )
+                )
+                try:
+                    while True:
+                        with lock:
+                            batch = list(pending)
+                            pending.clear()
+                            lost, dropped = dropped, 0
+                        if lost:
+                            yield f"event: gap\ndata: {lost}\n\n"
+                        for kind, frame in batch:
+                            yield f"event: {kind}\ndata: {frame}\n\n"
+                        if task.done():
+                            with lock:
+                                if not pending:
+                                    break
+                        await asyncio.sleep(0.01)
+                    result, failure = await task
+                    if failure is not None:
+                        yield (
+                            "event: error\ndata: "
+                            + json.dumps({"status": failure.status_code})
+                            + "\n\n"
+                        )
+                    else:
+                        try:
+                            frame = encode_tool_result(result)
+                            if isinstance(frame, bytes):
+                                frame = frame.decode("utf-8")
+                        except (TypeError, ValueError):
+                            yield 'event: error\ndata: {"status":500}\n\n'
+                        else:
+                            yield "event: final\ndata: " + frame + "\n\n"
+                finally:
+                    if not task.done():
+                        task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+            return StreamingResponse(
+                generate(),
+                content_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
 
         result, failure = await _execute_http(
             route_table,
