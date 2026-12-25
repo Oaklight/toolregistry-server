@@ -479,6 +479,41 @@ async def _execute_http(
     return execution.result, None
 
 
+def _terminal_frame(result, failure):
+    if failure is not None:
+        return (
+            "event: error\ndata: "
+            + json.dumps({"status": failure.status_code})
+            + "\n\n"
+        )
+    try:
+        return "event: final\ndata: " + encode_tool_result(result) + "\n\n"
+    except (TypeError, ValueError):
+        return 'event: error\ndata: {"status":500}\n\n'
+
+
+def _wants_stream(request, tool_name):
+    return (
+        "text/event-stream" in request.headers.get("accept", "").lower()
+        and tool_name != DISCOVERY_TOOL_NAME
+    )
+
+
+def _progress_frame(report):
+    try:
+        frame = json.dumps(
+            {
+                "fraction": report.fraction,
+                "message": report.message,
+                "detail": report.detail,
+            },
+            ensure_ascii=False,
+        )
+    except (TypeError, ValueError):
+        return None
+    return getattr(report, "kind", "progress"), frame
+
+
 def _stream_execution(
     route_table, current, tool_name, arguments, request, client_limiter, tool_timeout
 ):
@@ -489,21 +524,12 @@ def _stream_execution(
 
         def observe(report):
             nonlocal dropped
-            try:
-                frame = json.dumps(
-                    {
-                        "fraction": report.fraction,
-                        "message": report.message,
-                        "detail": report.detail,
-                    },
-                    ensure_ascii=False,
-                )
-            except (TypeError, ValueError):
+            frame = _progress_frame(report)
+            if frame is None:
                 return
             with lock:
-                if len(pending) == pending.maxlen:
-                    dropped += 1
-                pending.append((getattr(report, "kind", "progress"), frame))
+                dropped += int(len(pending) == pending.maxlen)
+                pending.append(frame)
 
         task = asyncio.create_task(
             _execute_http(
@@ -533,21 +559,7 @@ def _stream_execution(
                             break
                 await asyncio.sleep(0.01)
             result, failure = await task
-            if failure is not None:
-                yield (
-                    "event: error\ndata: "
-                    + json.dumps({"status": failure.status_code})
-                    + "\n\n"
-                )
-            else:
-                try:
-                    frame = encode_tool_result(result)
-                    if isinstance(frame, bytes):
-                        frame = frame.decode("utf-8")
-                except (TypeError, ValueError):
-                    yield 'event: error\ndata: {"status":500}\n\n'
-                else:
-                    yield "event: final\ndata: " + frame + "\n\n"
+            yield _terminal_frame(result, failure)
         finally:
             if not task.done():
                 task.cancel()
@@ -635,10 +647,7 @@ def _make_tool_handler(
         if failure is not None:
             return failure
 
-        if (
-            "text/event-stream" in request.headers.get("accept", "").lower()
-            and tool_name != DISCOVERY_TOOL_NAME
-        ):
+        if _wants_stream(request, tool_name):
             return _stream_execution(
                 route_table,
                 current,
