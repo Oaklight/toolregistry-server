@@ -28,15 +28,8 @@ call: bindings pin the generation snapshot.
 
 ### Core requirement
 
-Target discovery and live environment execution require a Core package that
-exposes the public `toolregistry.environment` API (the V8 Core seams). The
-server keeps its released dependency floor (`toolregistry>=0.23.0,<1.0.0`,
-which predates that facade) and feature-detects the public API lazily through
-`core_environment_available()`: on a Core without it, discovery and registration
-fail with an explicit error naming the missing public API instead of importing
-private modules. The environment integration tests skip on the released floor;
-a dedicated CI lane runs them against core master (with `codecell` installed for
-the PTC test).
+Server 0.13.0 requires `toolregistry>=0.24.0,<1.0.0` for managed environments. The compatibility suite exercises the public `toolregistry.environment` API.
+Install `codecell` to run the PTC integration test.
 
 ## Provisioning and the store
 
