@@ -25,6 +25,8 @@ function switchTab(tabName) {
         refreshLogStats();
     } else if (tabName === 'sources') {
         refreshSources();
+    } else if (tabName === 'environments') {
+        refreshEnvironments();
     } else if (tabName === 'skills') {
         refreshSkills();
     } else if (tabName === 'permissions') {

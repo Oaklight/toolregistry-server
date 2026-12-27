@@ -752,6 +752,11 @@ class EnvironmentLifecycle:
         self.recovery_report = RecoveryReport(False, None, 0, (), (), False)
         self._initialize(takeover)
 
+    @property
+    def binding_adapter(self) -> Any:
+        """Return the binding adapter configured for this lifecycle."""
+        return self._adapter
+
     # -- initialization and recovery -------------------------------------
 
     def _owner_record(self) -> dict[str, Any]:

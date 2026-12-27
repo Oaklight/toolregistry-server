@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from toolregistry import ToolRegistry
     from toolregistry.config import ToolConfig
 
+    from ..environments import EnvironmentLifecycle
     from .extensions import AdminExtension, MountedExtension
     from .source_hook import SourcePersistenceHook
 
@@ -144,6 +145,8 @@ class AdminApp(App):
     extension_assets: dict[str, Path] | None = None
     #: Optional downstream hook that persists source changes.
     source_hook: "SourcePersistenceHook | None" = None
+    #: Optional durable environment lifecycle exposed by the Environments tab.
+    environment_lifecycle: "EnvironmentLifecycle | None" = None
     #: Reverse proxies whose ``X-Forwarded-For`` header the auth throttle
     #: trusts.  Empty keeps the peer address as the throttle key.
     trusted_proxies: tuple[IPNetwork, ...] = ()
@@ -193,6 +196,7 @@ class AdminServer:
         extensions: Iterable["AdminExtension"] | None = None,
         source_hook: "SourcePersistenceHook | None" = None,
         trusted_proxies: Sequence[str] = (),
+        environment_lifecycle: "EnvironmentLifecycle | None" = None,
     ) -> None:
         """Initialize admin server.
 
@@ -239,6 +243,12 @@ class AdminServer:
                 exposes its records in ``GET /api/sources``; without one the
                 response shapes are unchanged and nothing is persisted.  See
                 :class:`~toolregistry_server.admin.source_hook.SourcePersistenceHook`.
+            environment_lifecycle: Optional durable
+                :class:`~toolregistry_server.environments.EnvironmentLifecycle`
+                attached to the panel.  When omitted the Environments tab and
+                API report an ``environment_lifecycle_unbound`` diagnostic and
+                lifecycle actions answer 503; existing panel routes are
+                unchanged.
             trusted_proxies: Addresses or CIDR ranges of reverse proxies
                 whose ``X-Forwarded-For`` header is trusted for the
                 authentication throttle key.  The header is walked right to
@@ -262,6 +272,7 @@ class AdminServer:
         self._allow_private_hosts = allow_private_hosts
         self._extensions = tuple(extensions) if extensions is not None else ()
         self._source_hook = source_hook
+        self._environment_lifecycle = environment_lifecycle
         self._trusted_proxies = parse_trusted_proxies(trusted_proxies)
         # By default a loopback-bound panel answers only to loopback names;
         # a wildcard bind has no predictable name and relies on token auth.
@@ -341,6 +352,11 @@ class AdminServer:
         """Get the running server's request metrics, if available."""
         return self._app.metrics if self._app is not None else None
 
+    @property
+    def environment_lifecycle(self) -> "EnvironmentLifecycle | None":
+        """Get the lifecycle attached to the admin panel, if any."""
+        return self._environment_lifecycle
+
     def _base_url(self) -> str:
         """Build the externally visible base URL."""
         display_host = (
@@ -383,6 +399,7 @@ class AdminServer:
         self._app.allow_private_hosts = self._allow_private_hosts
         self._app.secure_cookies = self._ssl_context is not None
         self._app.source_hook = self._source_hook
+        self._app.environment_lifecycle = self._environment_lifecycle
         self._app.trusted_proxies = self._trusted_proxies
 
         # Validate extensions and register their routes before the listener

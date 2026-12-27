@@ -4,7 +4,7 @@ const I18N = {
     'app.title':'ToolRegistry Admin Panel',
     'error.unauthorized':'Unauthorized', 'error.requestFailed':'Request failed', 'error.connectionFailed':'Connection failed',
     'status.connected':'Connected', 'status.disconnected':'Disconnected',
-    'tab.tools':'Tools', 'tab.sources':'Sources', 'tab.logs':'Logs',
+    'tab.tools':'Tools', 'tab.sources':'Sources', 'tab.environments':'Environments', 'tab.logs':'Logs',
     'tab.settings':'Settings', 'tab.permissions':'Permissions',
     'section.overview':'Overview', 'section.tools':'Tools',
     'section.execStats':'Execution Statistics', 'section.execLogs':'Execution Logs',
@@ -283,7 +283,7 @@ const I18N = {
     'app.title':'ToolRegistry \u7ba1\u7406\u9762\u677f',
     'error.unauthorized':'\u672a\u6388\u6743', 'error.requestFailed':'\u8bf7\u6c42\u5931\u8d25', 'error.connectionFailed':'\u8fde\u63a5\u5931\u8d25',
     'status.connected':'\u5df2\u8fde\u63a5', 'status.disconnected':'\u5df2\u65ad\u5f00',
-    'tab.tools':'\u5de5\u5177', 'tab.sources':'\u6765\u6e90', 'tab.logs':'\u65e5\u5fd7',
+    'tab.tools':'\u5de5\u5177', 'tab.sources':'\u6765\u6e90', 'tab.environments':'\u73af\u5883', 'tab.logs':'\u65e5\u5fd7',
     'tab.settings':'\u8bbe\u7f6e', 'tab.permissions':'\u6743\u9650',
     'section.overview':'\u6982\u89c8', 'section.tools':'\u5de5\u5177',
     'section.execStats':'\u6267\u884c\u7edf\u8ba1', 'section.execLogs':'\u6267\u884c\u65e5\u5fd7',
@@ -622,6 +622,7 @@ function applyI18n(root = document) {
     const activeTab = document.querySelector('.console-item.active')?.dataset.tab;
     if (activeTab === 'tools') { refreshTools(); refreshStats(); }
     else if (activeTab === 'sources') { refreshSources(); }
+    else if (activeTab === 'environments') { refreshEnvironments(); }
     else if (activeTab === 'skills') { refreshSkills(); }
     else if (activeTab === 'logs') { refreshLogs(); refreshLogStats(); }
     else if (activeTab === 'permissions') { refreshPermissions(); }
