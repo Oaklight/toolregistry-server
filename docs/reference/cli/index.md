@@ -29,6 +29,7 @@ toolregistry-server [选项] <子命令> [子命令选项]
 | `--profile PROFILE` | 部署配置：`remote`、`local`，或配置文件 `profiles:` 中声明的名称 |
 | `--config-reload` / `--no-config-reload` | 监听配置文件，变化时应用源级 diff（默认：禁用） |
 | `--no-config-write` | 运行期来源变更只保留在内存中，不重写配置文件 |
+| `--environments-root PATH` | 托管环境存储根目录，启用持久环境绑定与路由生命周期租约（默认：禁用）。`openapi`、`mcp`、`gateway` 与 `local-hub` 均接受 |
 
 ## 子命令
 

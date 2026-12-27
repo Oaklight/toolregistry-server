@@ -96,6 +96,7 @@ App().serve_openapi(registry=registry, host="0.0.0.0", port=8000)
 - **认证** — 通过 `auth.load_tokens()` 内置 Bearer 令牌支持
 - **路由表** — 连接注册表和适配器的内部路由层（`RouteEntry` 对象）
 - **动态启用/禁用** — 运行时切换工具状态，无需重启
+- **托管环境** — 置备隔离 venv、持久代生命周期修订，并以租约固定执行目标环境工具，无需宿主导入
 - **ETag 缓存** — 通过 ETag 头实现高效 HTTP 缓存
 
 ## 架构

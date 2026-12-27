@@ -36,6 +36,10 @@ toolregistry-server gateway \
 - 托管面板要求 `toolregistry_server.admin` 提供的管理扩展契约（`ADMIN_EXTENSION_API == 1`）。
   契约不满足会阻止启动，默认配置不会启用该前端。
 
+网关以 `--environments-root PATH`（或 `environments.root`）启动时，面板内置的
+**环境** 标签页共享该托管环境生命周期，报告实时的 `execution.wired` 诊断，并在同一
+运维令牌下执行置备/管理操作。未配置生命周期时标签页会报告未绑定诊断。
+
 启用后，面板外壳位于挂载路径（默认 `http://host:8000/admin/`）。**Gateway**
 标签页默认打开 **Keys**。使用该默认挂载时，其公开 API 路由包括
 `/admin/ext/gateway/keys`、`/admin/ext/gateway/clients`、

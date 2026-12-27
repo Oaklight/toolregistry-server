@@ -1,6 +1,6 @@
 # 配置
 
-命令行工具从 JSONC 或 YAML 配置文件加载工具源。支持三种源类型：Python 类/模块、MCP 服务器和 OpenAPI 端点。
+命令行工具从 JSONC 或 YAML 配置文件加载工具源。支持三种源类型：Python 类/模块、MCP 服务器和 OpenAPI 端点。托管目标环境在标准 `tools` 段旁增加服务器自有的 `environments` 与 `environment_sources` 段。
 
 配置解析由 [ToolRegistry](https://toolregistry.readthedocs.io/zh-cn/latest/usage/configuration/) 核心库的 `toolregistry.config.load_config()` 驱动。
 
@@ -170,6 +170,32 @@ tools:
 ```
 
 该标记只作用于这个源。对 `mcp` 而言，它覆盖 URL 传输（SSE、streamable HTTP、WebSocket）；`stdio` 源没有 URL，不受影响。对 `openapi` 而言，它覆盖规范 URL 与工具实际使用的 base URL（`servers[0]` 或配置的 `base_url`）。管理面板有自己的开关：`enable_admin(allow_private_hosts=True)`。
+
+## 托管环境
+
+托管环境根目录启用持久环境绑定与路由生命周期租约。可通过 `--environments-root PATH` 或
+`environments` 配置段设置；相对的 `root` 路径相对于配置文件所在目录解析：
+
+```yaml
+environments:
+  root: ./environments        # 默认：禁用
+  rollback_retention: 2       # 每个环境保留的回滚快照数（默认 2；0 禁用固定）
+  max_workers: 1              # 每个代组的 worker 容量提示（默认 1）
+  takeover: false             # 强制协调，忽略另一个已记录的属主 pid（默认 false）
+
+environment_sources:
+  - environment_id: env-left
+    module: left
+    selected: [version, add]
+    # 可选：generation_id、qualname（或 object；不可同时提供）
+```
+
+`environment_sources` 通过持久生命周期绑定托管代中的 callable；服务器宿主绝不导入目标
+模块。每个条目需要 `environment_id` 与 `module`，并接受可选的 `generation_id`、
+`qualname`（或 `object`，不可同时提供）与 `selected`。若活动修订已以相同来源标识与工具
+集合绑定某条目，重启时该条目是幂等空操作；单条失败会被记录并报告在
+`App.environment_source_results`。若配置了 `environment_sources` 但没有环境根目录，会
+记录警告且不应用这些来源。置备、生命周期与管理 API 细节见[托管环境](environments.md)。
 
 ## 过滤模式
 

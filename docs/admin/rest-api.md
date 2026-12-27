@@ -70,6 +70,44 @@ curl -H "Authorization: Bearer YOUR_TOKEN" http://localhost:8081/api/tools
 `["mcp-server", "***", "***"]`。写入配置时仍保存真实值。`name_sep` 更新只作用于
 运行中的注册表，并返回 `{"name_sep": ..., "saved": false}`。
 
+### 托管环境
+
+所有环境路由继承管理面板的 Host、同源/CSRF、仅 JSON 媒体类型与鉴权中间件。未挂载
+生命周期时，`GET /api/environments` 返回 `200`，其中 `available: false` 与
+`environment_lifecycle_unbound`；其他环境路由返回 `503`。
+
+| 方法 | 端点 | 描述 |
+|------|------|------|
+| `GET` | `/api/environments` | 生命周期概览、诊断、活动修订、环境、包、来源、工具与能力 |
+| `GET` | `/api/environments/packages` | 每个代的发行版 inventory 与聚合安装记录 |
+| `GET` | `/api/environments/sources` | 按来源分组的活动绑定 |
+| `GET` | `/api/environments/tools` | 每个工具的活动绑定 |
+| `GET` | `/api/environments/revisions` | 已提交修订历史 |
+| `GET` | `/api/environments/revisions/{revision_id}` | 修订详情 |
+| `GET` | `/api/environments/recovery` | 重启恢复报告与诊断 |
+| `GET` | `/api/environments/{environment_id}` | 环境详情：活动快照、回滚固定、代、包、来源与工具 |
+| `GET` | `/api/environments/{environment_id}/generations/{generation_id}` | 代视图、manifest/inventory/probe 诊断、排空状态与绑定 |
+| `GET` | `/api/environments/{environment_id}/generations/{generation_id}/drain` | 排空观察；可选 `?wait=<秒>`（0–300） |
+| `POST` | `/api/environments/stage` | 置备请求但不激活（需要管理鉴权） |
+| `POST` | `/api/environments/{environment_id}/commit` | 对已置备代与绑定执行 CAS 提交 |
+| `POST` | `/api/environments/{environment_id}/upgrade` | 事务性置备并提交（需要管理鉴权） |
+| `POST` | `/api/environments/{environment_id}/rollback` | CAS 回滚到保留的回滚固定或 `target_generation` |
+| `POST` | `/api/environments/{environment_id}/uninstall` | 停止准入并移除活动绑定（幂等） |
+| `POST` | `/api/environments/{environment_id}/generations/{generation_id}/quarantine` | 隔离一个代（必须提供 `reason`） |
+| `POST` | `/api/environments/{environment_id}/generations/{generation_id}/clear-quarantine` | 重新校验并清除隔离 |
+| `POST` | `/api/environments/gc` | `{"dry_run": true}` 预览（默认）或 `{"dry_run": false}` 回收 |
+
+环境错误返回 `{"error": code, "message": ..., "hint": ..., "details": ...}`。
+常见错误码包括 `revision_conflict`（409）、`admission_stopped`（409）、
+`generation_not_active`（409）、`generation_quarantined`（423）、
+`binding_not_found`（404）、`lifecycle_adapter_error`（502，包含
+`committed: true`、`revision_id`、`reason`）、`probe_failed` /
+`installation_failed` / `resolver_unavailable`（422）以及
+`invalid_provisioning_request` / `invalid_binding`（400）。commit、upgrade 与
+rollback 需要 `expected_generation`（未安装时为 null），并接受可选的
+`expected_revision`。完整请求字段、错误详情与状态映射见
+[托管环境指南](../guides/environments.md)。
+
 ## API 示例
 
 === "列出工具"

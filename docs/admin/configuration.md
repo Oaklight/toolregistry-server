@@ -76,6 +76,20 @@
 需要这项检查，是因为失败过去出现得更晚：安装 `regex` 时每次调用都会返回 500，
 未安装时约束则被静默丢弃。
 
+## 托管环境
+
+管理面板通过以下两种方式之一挂载托管环境生命周期：
+
+- 显式传入 `AdminServer(..., environment_lifecycle=lifecycle)`（或设置 `AdminApp.environment_lifecycle`）；
+- 否则管理服务器使用注册表上挂载的生命周期（例如 `App` 以 `--environments-root PATH` 或 `environments.root` 启动时挂载）。
+
+未挂载生命周期时，`GET /api/environments` 报告 `available: false`
+（`environment_lifecycle_unbound`），其余环境路由返回 `503`；**环境** 标签页会说明
+尚未挂载生命周期。`stage` 与 `upgrade` 会运行本地解释器、解析器与探测命令，需要管理
+鉴权（未鉴权面板返回 `403 forbidden_environment_provisioning`）。环境绑定来源的预览/
+注册请求也与 `python` 来源一样需要鉴权。生命周期、API 与界面细节见
+[托管环境指南](../guides/environments.md)。
+
 ## AdminInfo 对象
 
 `enable_admin()` 方法返回一个 `AdminInfo` 对象，包含以下属性：

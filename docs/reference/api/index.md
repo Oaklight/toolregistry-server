@@ -20,6 +20,12 @@ title: API 参考
 |------|------|
 | [RouteTable](core/route_table.md) | 中央路由层 — `RouteTable` 和 `RouteEntry` 类 |
 
+## 托管环境
+
+| 模块 | 描述 |
+|------|------|
+| [环境](environments.md) | 置备、持久生命周期、实时绑定适配器、路由准入与环境绑定来源发现 |
+
 ## 适配器
 
 | 模块 | 描述 |

@@ -119,6 +119,7 @@ nav:
       - 快速开始: get-started/quickstart.md
   - 指南:
       - 配置: guides/configuration.md
+      - 托管环境: guides/environments.md
       - 认证: guides/authentication.md
       - OAuth 部署: guides/oauth-deployment.md
       - OAuth 客户端: guides/oauth-clients.md
@@ -150,6 +151,7 @@ nav:
           - CLI: reference/api/cli.md
           - ServerIdentity: reference/api/server_identity.md
           - RouteTable & RouteEntry: reference/api/core/route_table.md
+          - 环境: reference/api/environments.md
           - OpenAPI 模块: reference/api/openapi.md
           - MCP 模块: reference/api/mcp.md
           - 认证模块: reference/api/auth.md
