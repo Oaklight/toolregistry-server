@@ -25,11 +25,8 @@ JSON 值契约与 PTC 边界见 Core 的
 
 ### Core 要求
 
-目标发现与实时环境执行需要提供公开 `toolregistry.environment` API 的 Core 包（V8 Core
-接缝）。服务器保持已发布的依赖下限（`toolregistry>=0.23.0,<1.0.0`，早于该门面），并通过
-`core_environment_available()` 惰性特性检测公开 API：Core 不含该 API 时，发现与注册会以
-指出缺失公开 API 的明确错误失败，而不是导入私有模块。环境集成测试在已发布下限上跳过；
-CI 有专门任务针对 core master 运行它们（并为 PTC 测试安装 `codecell`）。
+Server 0.13.0 要求 `toolregistry>=0.24.0,<1.0.0`，托管环境使用公开的 `toolregistry.environment` API。兼容性测试覆盖该接口。
+运行 PTC 集成测试时需安装 `codecell`。
 
 ## 置备与存储
 

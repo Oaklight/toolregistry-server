@@ -6,17 +6,19 @@
 
 ## [未发布]
 
+## [0.13.0] - 2026-12-27
+
 ### 新增
 
 - **托管环境置备**（#318）：新增 `toolregistry_server.environments` 包，包含 `EnvironmentStore`、`EnvironmentProvisioner`、`ProvisioningRequest`、`StagedEnvironment`、`EnvironmentManifest`（schema 版本 1）与置备异常。代以独占方式置备在 `<root>/<environment_id>/<generation_id>/venv`，通过 `<base_python> -I -m venv --without-pip` 创建，由选定解析器安装，使用纯标准库引导脚本以 `-I` 在目标中探测（导入、`sys.prefix`、可执行文件与规范化发行版 inventory），原子写入 manifest，失败时清理目录。解析器策略：`pip --python` 基线（pip >= 23.1；自动发现先 `PATH` 上的 `pip`，再 `sys.executable -m pip`）与显式 `uv`（`uv pip --python`），**不会静默回退**；离线模式使用 `--no-index`（`uv` 另加 `--offline`/`UV_OFFLINE=1`）；输出尾部会移除 URL 凭据。
 - **持久环境生命周期**（#319）：`EnvironmentLifecycle` 每次变更都在单个原子 compare-and-swap 持久状态事务中完成（`.state/state.json` + 咨询锁），包含不可变的已校验快照与绑定、修订（`commit`、`rollback`、`uninstall`）、回滚保留（默认 2；0 禁用固定）、固定代的租约（`EnvironmentLease`、`admit_tool`、`acquire_lease`、`release`、上下文管理器）、排空观察（`drain_status`、`wait_for_drain`）、回滚到保留的已校验快照、卸载、带重新校验的隔离/清除隔离、重启协调（所有权/租约协调、孤儿租约隔离、活动修订重建、manifest 重新校验、不重放）、`StateOwnershipError`/`takeover`、支持 `dry_run` 的安全 GC 以及结构化生命周期异常。
 - **管理环境 API 与界面**（#320）：`/api/environments` 检查路由（概览、包、来源、工具、修订、恢复、环境/代详情、排空观察）与操作路由（置备、提交、升级、回滚、卸载、隔离、清除隔离、GC），结构化 `error`/`message`/`hint`/`details` 响应（409 冲突/准入、423 隔离、404 绑定/资源、502 `lifecycle_adapter_error` 含 `committed: true`、422 置备错误），保留管理面板鉴权/CSRF/Host 保护，未鉴权置备被拒绝，并新增 **环境** 标签页（英文/中文），包含诊断、置备表单、恢复/GC 控制、环境操作以及包/来源/工具/修订面板。未挂载生命周期时，`GET /api/environments` 报告 `available: false` / `environment_lifecycle_unbound`，其余环境路由返回 `503`。
-- **服务器实时环境接线**（#552）：`CoreEnvironmentBindingAdapter` 通过 Core 公开的 `toolregistry.environment` API 注册持久环境绑定，宿主导入为零——提交/回滚时重新绑定、解绑被移除的工具（含已禁用工具）、排空期间保留旧代组、清除隔离时恢复、重启幂等接管、保留嵌入式工具/来源并进行冲突命名空间处理。`--environments-root PATH`（`openapi`、`mcp`、`gateway` 与 `local-hub`）以及配置 `environments.root` / `environment_sources` 挂载生命周期与适配器，幂等应用声明式来源，并暴露 `App.environment_lifecycle` / `environment_adapter` / `environment_source_results` 与 `close_environment_lifecycle()`。环境绑定路由通过生命周期租约准入，租约保持到终态完成（包括 SSE 流式、断开、超时与取消，取消后有界等待 2 秒稳定），通过 Core V8 桥接进度/取消/截止时间，并返回结构化 OpenAPI JSON 或 MCP `isError` 响应；worker 丢失报告为 `environment_unknown_outcome` / `environment_worker_lost`，绝不重放。管理面板的来源预览/注册对环境绑定来源（`kind: "python"` 带 `environment_id`，或 `kind: "environment"`）在宿主 Python 导入前分支，通过 Core 目标发现在目标解释器中以有界超时运行，报告结构化签名/注解/默认值诊断，计算 Core `source_id`/`tool_id`，并通过生命周期提交/升级而不是走来源持久化钩子。通过服务器路由的 PTC 可以跨环境组合工具，目标无需 SDK。未配置实时适配器时诊断如实报告 `adapter_unbound` / `execution_unbound`，否则报告 `execution.wired: true` 并附带 `adapter_status`。
+- **服务器实时环境接线**（Oaklight/toolregistry#552）：`CoreEnvironmentBindingAdapter` 通过 Core 公开的 `toolregistry.environment` API 注册持久环境绑定，宿主导入为零——提交/回滚时重新绑定、解绑被移除的工具（含已禁用工具）、排空期间保留旧代组、清除隔离时恢复、重启幂等接管、保留嵌入式工具/来源并进行冲突命名空间处理。`--environments-root PATH`（`openapi`、`mcp`、`gateway` 与 `local-hub`）以及配置 `environments.root` / `environment_sources` 挂载生命周期与适配器，幂等应用声明式来源，并暴露 `App.environment_lifecycle` / `environment_adapter` / `environment_source_results` 与 `close_environment_lifecycle()`。环境绑定路由通过生命周期租约准入，租约保持到终态完成（包括 SSE 流式、断开、超时与取消，取消后有界等待 2 秒稳定），通过 Core V8 桥接进度/取消/截止时间，并返回结构化 OpenAPI JSON 或 MCP `isError` 响应；worker 丢失报告为 `environment_unknown_outcome` / `environment_worker_lost`，绝不重放。管理面板的来源预览/注册对环境绑定来源（`kind: "python"` 带 `environment_id`，或 `kind: "environment"`）在宿主 Python 导入前分支，通过 Core 目标发现在目标解释器中以有界超时运行，报告结构化签名/注解/默认值诊断，计算 Core `source_id`/`tool_id`，并通过生命周期提交/升级而不是走来源持久化钩子。通过服务器路由的 PTC 可以跨环境组合工具，目标无需 SDK。未配置实时适配器时诊断如实报告 `adapter_unbound` / `execution_unbound`，否则报告 `execution.wired: true` 并附带 `adapter_status`。
 
 ### 变更
 
 - **管理/网关生命周期发现**：未传入 `environment_lifecycle=` 时，`AdminServer` 回退到注册表上挂载的生命周期；`GatewayAdapter` 将其转发给管理宿主，并在需要时从路由表/注册表推导。环境绑定的管理来源注册报告 `persistence: "environment_lifecycle"` 并跳过来源持久化钩子。环境绑定工具作为异步路由提供服务，使进度/取消/截止时间桥接保持事件循环响应。
-- **实时环境接线的 Core 兼容性**：目标发现与实时注册需要提供公开 `toolregistry.environment` API 的 Core（V8 Core 接缝）。服务器保持已发布的依赖下限（`toolregistry>=0.23.0,<1.0.0`），并通过 `core_environment_available()` 惰性特性检测该门面；环境集成测试在已发布下限上跳过，CI 针对 core master 运行它们（并为 PTC 测试安装 `codecell`）。
+- Server 0.13.0 要求 `toolregistry>=0.24.0,<1.0.0`，托管环境使用公开的 `toolregistry.environment` API。兼容性测试覆盖该接口。
 
 ## [0.12.0] - 2026-12-25
 
