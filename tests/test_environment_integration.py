@@ -5,9 +5,8 @@ through the Server: binding adapter synchronization, route admission leases,
 OpenAPI/MCP execution, streaming progress/cancel, lifecycle upgrade/rollback
 with draining and GC, restart recovery and admin source discovery.
 
-They require a Core that exposes the V8 public environment facade and are
-skipped on the released Core floor.  All provisioning uses an offline
-in-process wheelhouse, so no package index or network is needed.
+Core 0.24.0 provides the required environment API. Provisioning uses an
+offline wheelhouse and does not need a package index.
 """
 
 from __future__ import annotations
@@ -28,35 +27,26 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+import toolregistry.environment as core_environment
+from toolregistry import ToolRegistry
+from toolregistry.api import ExecutionEngine
 
-from toolregistry_server.environments.core_api import core_environment_available
-
-if not core_environment_available():
-    pytest.skip(
-        "installed toolregistry lacks the public V8 environment API",
-        allow_module_level=True,
-    )
-
-import toolregistry.environment as core_environment  # noqa: E402
-from toolregistry import ToolRegistry  # noqa: E402
-from toolregistry.api import ExecutionEngine  # noqa: E402
-
-from toolregistry_server import App, RouteTable  # noqa: E402
-from toolregistry_server.adapters.mcp.native_server import (  # noqa: E402
+from toolregistry_server import App, RouteTable
+from toolregistry_server.adapters.mcp.native_server import (
     create_native_mcp_server,
 )
-from toolregistry_server.adapters.openapi.server_app import (  # noqa: E402
+from toolregistry_server.adapters.openapi.server_app import (
     create_httpserver_app,
 )
-from toolregistry_server.admin import AdminServer  # noqa: E402
-from toolregistry_server.environments import (  # noqa: E402
+from toolregistry_server.admin import AdminServer
+from toolregistry_server.environments import (
     EnvironmentLifecycle,
     ProvisioningRequest,
     RouteAdmissionError,
     attach_environment_integration,
     register_environment_source,
 )
-from toolregistry_server.execution import RouteTimeout, execute_route  # noqa: E402
+from toolregistry_server.execution import RouteTimeout, execute_route
 
 TOKEN = "v8-env-admin-token"
 

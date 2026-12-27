@@ -69,7 +69,7 @@ def test_tool_config_has_route_parameter_overrides() -> None:
     assert ToolConfig().tool_parameters == {}
 
 
-def test_server_declares_core_023_floor() -> None:
+def test_server_declares_core_024_floor() -> None:
     """The declared dependency floor matches the Core APIs the server uses."""
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
     match = re.search(
@@ -78,7 +78,7 @@ def test_server_declares_core_023_floor() -> None:
         re.MULTILINE,
     )
     assert match is not None, "toolregistry dependency declaration not found"
-    assert match.group(1) == "0.23.0,<1.0.0"
+    assert match.group(1) == "0.24.0,<1.0.0"
 
     from toolregistry import ExecutionContext
     from toolregistry.api import ExecutionEngine
