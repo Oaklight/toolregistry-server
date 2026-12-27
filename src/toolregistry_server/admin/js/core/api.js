@@ -36,9 +36,9 @@ class AdminAPI {
                 // The server refuses before comparing the credential, so
                 // retrying now cannot help.  Show the reason on the sign-in
                 // view instead of reporting it inside the panel.
-                const message = await this.errorMessage(response);
-                showAuthScreen(message);
-                throw this.httpError(message, response);
+                const payload = await this.errorPayload(response);
+                showAuthScreen(payload.message);
+                throw this.httpError(payload.message, response, payload.data);
             }
             if (response.status === 401) {
                 this.authRequired = true;
@@ -66,7 +66,8 @@ class AdminAPI {
             }
             if (response.ok && !sentToken) this.authRequired = false;
             if (!response.ok) {
-                throw this.httpError(await this.errorMessage(response), response);
+                const payload = await this.errorPayload(response);
+                throw this.httpError(payload.message, response, payload.data);
             }
             // A successful call proves the credential was accepted: take the
             // sign-in view down even when another in-flight request was the
@@ -84,26 +85,43 @@ class AdminAPI {
 
     // The status travels with the error: an extension has to tell "this
     // feature is not configured" (503) from a failed request, and the message
-    // text is not a contract it can branch on.
-    httpError(message, response) {
+    // text is not a contract it can branch on.  The parsed JSON error body is
+    // kept on ``data`` so consumers can render actionable ``hint``/``details``
+    // and the lifecycle adapter's ``committed`` flag.
+    httpError(message, response, data = null) {
         const error = new Error(message);
         if (response) error.status = response.status;
+        if (data && typeof data === 'object') {
+            error.data = data;
+            error.code = data.error || null;
+            error.hint = data.hint || null;
+            error.details = data.details || null;
+            error.committed = data.committed === true;
+            error.revision_id = data.revision_id ?? null;
+        }
         return error;
     }
 
-    async errorMessage(response) {
+    async errorPayload(response) {
         // The server answers its own errors with JSON (403, 415, 400 ...),
         // but a proxy may return an HTML page.  Show the server's message
         // when there is one and fall back to the status line, rather than
         // surfacing a JSON parse error in place of the reason.
+        let data = null;
         try {
-            const data = await response.json();
-            if (data && data.message) return data.message;
+            const parsed = await response.json();
+            if (parsed && typeof parsed === 'object') data = parsed;
+            if (data && data.message) return { message: data.message, data };
         } catch (e) {
             // Not a JSON body; use the status line below.
         }
-        return `${response.status} ${response.statusText || ''}`.trim()
+        const message = `${response.status} ${response.statusText || ''}`.trim()
             || t('error.requestFailed');
+        return { message, data };
+    }
+
+    async errorMessage(response) {
+        return (await this.errorPayload(response)).message;
     }
 
     async getTools() {
@@ -279,6 +297,100 @@ class AdminAPI {
         return this.request('/api/config', {
             method: 'PUT',
             body: JSON.stringify(data)
+        });
+    }
+
+    async getEnvironments() {
+        return this.request('/api/environments');
+    }
+
+    async getEnvironment(name) {
+        return this.request('/api/environments/' + encodeURIComponent(name));
+    }
+
+    async getEnvironmentGeneration(name, generation) {
+        return this.request(
+            '/api/environments/' + encodeURIComponent(name)
+            + '/generations/' + encodeURIComponent(generation)
+        );
+    }
+
+    async getEnvironmentDrain(name, generation, wait) {
+        const hasWait = wait !== undefined && wait !== null && wait !== '';
+        const query = hasWait ? '?wait=' + encodeURIComponent(wait) : '';
+        return this.request(
+            '/api/environments/' + encodeURIComponent(name)
+            + '/generations/' + encodeURIComponent(generation) + '/drain' + query
+        );
+    }
+
+    async getEnvironmentRevisions() {
+        return this.request('/api/environments/revisions');
+    }
+
+    async getEnvironmentRevision(revisionId) {
+        return this.request('/api/environments/revisions/' + encodeURIComponent(revisionId));
+    }
+
+    async getEnvironmentRecovery() {
+        return this.request('/api/environments/recovery');
+    }
+
+    async stageEnvironment(payload) {
+        return this.request('/api/environments/stage', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        });
+    }
+
+    async commitEnvironment(name, payload) {
+        return this.request('/api/environments/' + encodeURIComponent(name) + '/commit', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        });
+    }
+
+    async upgradeEnvironment(name, payload) {
+        return this.request('/api/environments/' + encodeURIComponent(name) + '/upgrade', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        });
+    }
+
+    async rollbackEnvironment(name, payload) {
+        return this.request('/api/environments/' + encodeURIComponent(name) + '/rollback', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        });
+    }
+
+    async uninstallEnvironment(name, payload) {
+        return this.request('/api/environments/' + encodeURIComponent(name) + '/uninstall', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        });
+    }
+
+    async quarantineGeneration(name, generation, reason) {
+        return this.request(
+            '/api/environments/' + encodeURIComponent(name)
+            + '/generations/' + encodeURIComponent(generation) + '/quarantine',
+            { method: 'POST', body: JSON.stringify({ reason }) }
+        );
+    }
+
+    async clearGenerationQuarantine(name, generation) {
+        return this.request(
+            '/api/environments/' + encodeURIComponent(name)
+            + '/generations/' + encodeURIComponent(generation) + '/clear-quarantine',
+            { method: 'POST', body: JSON.stringify({}) }
+        );
+    }
+
+    async collectGarbage(dryRun = true) {
+        return this.request('/api/environments/gc', {
+            method: 'POST',
+            body: JSON.stringify({ dry_run: !!dryRun }),
         });
     }
 

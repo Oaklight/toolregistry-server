@@ -2136,3 +2136,10 @@ def setup_routes(app: "AdminApp") -> None:
     app.post("/api/logout")(_logout)
     app.get("/api/info")(_get_info)
     app.get("/api/schema")(_get_schema)
+
+    # Environment lifecycle routes live in a separate module so this handler
+    # set stays focused on registry/source administration.  They inherit the
+    # same Host, CSRF/same-origin, JSON-only and authentication middleware.
+    from .environments import setup_environment_routes
+
+    setup_environment_routes(app)

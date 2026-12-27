@@ -122,6 +122,10 @@
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v6M12 16v6M2 12h6M16 12h6"></path><circle cx="12" cy="12" r="3"></circle></svg>
                         <span class="console-item-label" data-i18n="tab.sources">Sources</span>
                     </button>
+                    <button class="console-item" data-tab="environments" onclick="switchTab('environments')" title="Environments" data-i18n-title="tab.environments">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4-8 4-8-4 8-4z"></path><path d="M4 12l8 4 8-4"></path><path d="M4 17l8 4 8-4"></path></svg>
+                        <span class="console-item-label" data-i18n="tab.environments">Environments</span>
+                    </button>
                     <button class="console-item" data-tab="skills" onclick="switchTab('skills')" title="Skills" data-i18n-title="tab.skills">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.4 5.6L20 9.6l-4 4.1.9 5.9L12 16.8 7.1 19.6 8 13.7 4 9.6l5.6-1z"></path></svg>
                         <span class="console-item-label" data-i18n="tab.skills">Skills</span>
@@ -290,6 +294,154 @@
             </div>
         </div>
     </div>
+    </div>
+</div>
+
+
+<!-- Environments Tab: packages, environments, sources, tools and lifecycle actions -->
+<div id="tab-environments" class="tab-content" style="display: none;">
+    <div class="card-stack">
+        <div class="card">
+            <div class="card-header">
+                <div>
+                    <h2 class="card-title" data-i18n="env.title">Managed Environments</h2>
+                    <p class="card-desc" data-i18n="env.desc">Independent package, environment, source and tool diagnostics with lifecycle actions. Durable state only; execution wiring is reported honestly.</p>
+                </div>
+                <div class="flex gap-2" style="align-items:center;">
+                    <input class="input" id="env-drain-wait" type="number" min="0" max="300" step="1" placeholder="wait s" style="width:96px;" title="Drain wait seconds" data-i18n-title="env.drainWait">
+                    <button class="btn btn-secondary btn-sm" onclick="refreshEnvironments()" data-i18n="btn.refresh">Refresh</button>
+                </div>
+            </div>
+            <div class="card-body" id="env-status-body">
+                <div class="loading"><div class="spinner"></div><span data-i18n="misc.loading">Loading...</span></div>
+            </div>
+        </div>
+
+        <div class="card" id="env-provision-card">
+            <div class="card-header">
+                <div>
+                    <h2 class="card-title" data-i18n="env.provisionTitle">Stage / Upgrade (Provision)</h2>
+                    <p class="card-desc" data-i18n="env.provisionDesc">Stage provisions an isolated venv and target probe without activation; upgrade stages and commits transactionally. Provisioning runs local commands and requires admin authentication.</p>
+                </div>
+            </div>
+            <div class="card-body">
+                <div class="env-form-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;">
+                    <label class="form-label"><span data-i18n="env.fieldEnvId">Environment id</span>
+                        <input class="input" id="env-provision-env" placeholder="env-a"></label>
+                    <label class="form-label"><span data-i18n="env.fieldGenId">Generation id (optional)</span>
+                        <input class="input" id="env-provision-gen" placeholder="gen-1"></label>
+                    <label class="form-label"><span data-i18n="env.fieldRequirements">Requirements (comma or newline)</span>
+                        <textarea class="input" id="env-requirements" rows="2" placeholder="pkg==1.0"></textarea></label>
+                    <label class="form-label"><span data-i18n="env.fieldConstraints">Constraints files (comma or newline)</span>
+                        <textarea class="input" id="env-constraints" rows="2"></textarea></label>
+                    <label class="form-label"><span data-i18n="env.fieldFindLinks">Find links / wheelhouse</span>
+                        <textarea class="input" id="env-find-links" rows="2"></textarea></label>
+                    <label class="form-label"><span data-i18n="env.fieldProbeImports">Probe imports</span>
+                        <textarea class="input" id="env-probe-imports" rows="2" placeholder="pkg.mod"></textarea></label>
+                    <label class="form-label"><span data-i18n="env.fieldIndexUrl">Index URL</span>
+                        <input class="input" id="env-index-url" placeholder="https://pypi.org/simple"></label>
+                    <label class="form-label"><span data-i18n="env.fieldExtraIndex">Extra index URLs</span>
+                        <textarea class="input" id="env-extra-index" rows="2"></textarea></label>
+                    <label class="form-label"><span data-i18n="env.fieldResolver">Resolver</span>
+                        <select class="input" id="env-resolver"><option value="pip">pip</option><option value="uv">uv</option></select></label>
+                    <label class="form-label"><span data-i18n="env.fieldResolverPath">Resolver path (optional)</span>
+                        <input class="input" id="env-resolver-path"></label>
+                    <label class="form-label"><span data-i18n="env.fieldBasePython">Base python (optional)</span>
+                        <input class="input" id="env-base-python" placeholder="defaults to server interpreter"></label>
+                    <label class="form-label"><span data-i18n="env.fieldTimeouts">Timeouts install/probe/venv (s)</span>
+                        <span style="display:flex;gap:6px;">
+                            <input class="input" id="env-install-timeout" placeholder="300">
+                            <input class="input" id="env-probe-timeout" placeholder="30">
+                            <input class="input" id="env-venv-timeout" placeholder="60">
+                        </span></label>
+                    <label class="form-label" style="flex-direction:row;align-items:center;gap:6px;">
+                        <input type="checkbox" id="env-offline"> <span data-i18n="env.fieldOffline">Offline</span></label>
+                    <label class="form-label" style="flex-direction:row;align-items:center;gap:6px;">
+                        <input type="checkbox" id="env-no-deps"> <span data-i18n="env.fieldNoDeps">No deps</span></label>
+                    <label class="form-label"><span data-i18n="env.fieldExpectedGen">Expected generation (blank = null)</span>
+                        <input class="input" id="env-expected-generation" placeholder="null or gen-0"></label>
+                    <label class="form-label"><span data-i18n="env.fieldExpectedRev">Expected revision (optional)</span>
+                        <input class="input" id="env-expected-revision" placeholder="1"></label>
+                </div>
+                <label class="form-label" style="margin-top:12px;"><span data-i18n="env.fieldBindings">Bindings JSON (array; env/gen/interpreter filled from the staged generation when omitted)</span>
+                    <textarea class="input mono" id="env-bindings" rows="4" placeholder='[{"tool_id":"tool-a","source_id":"src-a","module":"pkg.mod","qualname":"fn"}]'></textarea></label>
+                <div class="flex gap-2" style="margin-top:12px;">
+                    <button class="btn btn-primary btn-sm" id="env-stage-btn" onclick="submitEnvStage()" data-i18n="env.stage">Stage generation</button>
+                    <button class="btn btn-secondary btn-sm" id="env-upgrade-btn" onclick="submitEnvUpgrade()" data-i18n="env.upgrade">Upgrade environment</button>
+                </div>
+                <p class="form-hint" data-i18n="env.provisionHint">Upgrade needs the environment id and expected generation (blank means null). Bindings are validated after staging; a failure leaves the active revision unchanged.</p>
+            </div>
+        </div>
+
+        <div class="card" id="env-action-card" style="display:none;">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="env.actionTitle">Last Action / Diagnostic Detail</h2>
+                <button class="btn btn-secondary btn-sm" onclick="clearEnvAction()" data-i18n="btn.close">Close</button>
+            </div>
+            <div class="card-body" id="env-action-result"></div>
+        </div>
+
+        <div class="card" id="env-recovery-card">
+            <div class="card-header">
+                <div>
+                    <h2 class="card-title" data-i18n="env.recoveryTitle">Recovery, Quarantine &amp; Garbage Collection</h2>
+                    <p class="card-desc" data-i18n="env.recoveryDesc">Recovery evidence is reported after restart; GC collects only retired lease-free unpinned generations. Dry-run deletes nothing.</p>
+                </div>
+                <div class="flex gap-2">
+                    <button class="btn btn-secondary btn-sm" onclick="runGcDryRun()" data-i18n="env.gcDryRun">GC dry run</button>
+                    <button class="btn btn-danger btn-sm" onclick="runGcCollect()" data-i18n="env.gcCollect">GC collect</button>
+                </div>
+            </div>
+            <div class="card-body" id="env-recovery-body">
+                <div class="loading"><div class="spinner"></div><span data-i18n="misc.loading">Loading...</span></div>
+            </div>
+            <div class="card-body" id="env-gc-result" style="display:none;"></div>
+        </div>
+
+        <div class="card" id="env-environments-card">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="env.environmentsTitle">Environments, Generations, Leases &amp; Drain</h2>
+            </div>
+            <div class="card-body" id="env-environments-body">
+                <div class="loading"><div class="spinner"></div><span data-i18n="misc.loading">Loading...</span></div>
+            </div>
+        </div>
+
+        <div class="card" id="env-packages-card">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="env.packagesTitle">Packages &amp; Probe Diagnostics</h2>
+            </div>
+            <div class="card-body" id="env-packages-body">
+                <div class="loading"><div class="spinner"></div><span data-i18n="misc.loading">Loading...</span></div>
+            </div>
+        </div>
+
+        <div class="card" id="env-sources-card">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="env.sourcesTitle">Sources (active bindings)</h2>
+            </div>
+            <div class="card-body" id="env-sources-body">
+                <div class="loading"><div class="spinner"></div><span data-i18n="misc.loading">Loading...</span></div>
+            </div>
+        </div>
+
+        <div class="card" id="env-tools-card">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="env.toolsTitle">Tools (active bindings)</h2>
+            </div>
+            <div class="card-body" id="env-tools-body">
+                <div class="loading"><div class="spinner"></div><span data-i18n="misc.loading">Loading...</span></div>
+            </div>
+        </div>
+
+        <div class="card" id="env-revisions-card">
+            <div class="card-header">
+                <h2 class="card-title" data-i18n="env.revisionsTitle">Committed Revisions</h2>
+            </div>
+            <div class="card-body" id="env-revisions-body">
+                <div class="loading"><div class="spinner"></div><span data-i18n="misc.loading">Loading...</span></div>
+            </div>
+        </div>
     </div>
 </div>
 
@@ -611,6 +763,7 @@
     <script src="assets/js/tabs/permissions.js"></script>
     <script src="assets/js/tabs/declarations.js"></script>
     <script src="assets/js/tabs/sources.js"></script>
+    <script src="assets/js/tabs/environments.js"></script>
     <script src="assets/js/tabs/skills.js"></script>
     <script src="assets/js/tabs/schema.js"></script>
     <script src="assets/js/tabs/register.js"></script>
