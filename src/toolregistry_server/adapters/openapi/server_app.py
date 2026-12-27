@@ -59,6 +59,7 @@ from ..._vendor.httpserver import (
 from ..._vendor.structlog import get_logger
 from ...argument_validation import resolve_deferred_target
 from ...auth import verify_token
+from ...environments.route import RouteAdmissionError
 from ...execution import RouteTimeout, execute_route
 from ...isolation import (
     ClientBusyTimeout,
@@ -462,6 +463,8 @@ async def _execute_http(
             timeout=tool_timeout,
             on_progress=on_progress,
         )
+    except RouteAdmissionError as exc:
+        return None, _json_response(exc.to_payload(), status=exc.status_code)
     except ClientBusyTimeout as exc:
         return None, _error(429, str(exc))
     except RouteTimeout as exc:

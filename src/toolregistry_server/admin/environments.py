@@ -9,6 +9,7 @@ middleware from ``setup_routes``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
@@ -552,12 +553,23 @@ def _call_lifecycle(
 # ============== Diagnostics builders ==============
 
 
-def _lifecycle_summary(lifecycle: EnvironmentLifecycle) -> dict[str, Any]:
+def _adapter_for_lifecycle(lifecycle: EnvironmentLifecycle) -> Any:
     adapter = getattr(lifecycle, "binding_adapter", None)
     if adapter is None:
         adapter = getattr(lifecycle, "_adapter", None)
+    return adapter
+
+
+def _execution_wired(lifecycle: EnvironmentLifecycle) -> bool:
+    adapter = _adapter_for_lifecycle(lifecycle)
+    return bool(getattr(adapter, "wires_execution", False))
+
+
+def _lifecycle_summary(lifecycle: EnvironmentLifecycle) -> dict[str, Any]:
+    adapter = _adapter_for_lifecycle(lifecycle)
     is_null = adapter is None or isinstance(adapter, NullEnvironmentBindingAdapter)
     adapter_class = type(adapter).__name__ if adapter is not None else None
+    wired = _execution_wired(lifecycle)
     diagnostics: list[dict[str, Any]] = []
     if is_null:
         diagnostics.append(
@@ -571,15 +583,16 @@ def _lifecycle_summary(lifecycle: EnvironmentLifecycle) -> dict[str, Any]:
                 ),
             }
         )
-    diagnostics.append(
-        {
-            "code": "execution_unbound",
-            "severity": "warning",
-            "message": _EXECUTION_MESSAGE,
-            "hint": _EXECUTION_HINT,
-        }
-    )
-    return {
+    if not wired:
+        diagnostics.append(
+            {
+                "code": "execution_unbound",
+                "severity": "warning",
+                "message": _EXECUTION_MESSAGE,
+                "hint": _EXECUTION_HINT,
+            }
+        )
+    summary = {
         "available": True,
         "root": str(lifecycle.store.root),
         "adapter": {
@@ -588,12 +601,17 @@ def _lifecycle_summary(lifecycle: EnvironmentLifecycle) -> dict[str, Any]:
             "null_adapter": is_null,
         },
         "execution": {
-            "wired": False,
+            "wired": wired,
             "adapter_bound": not is_null,
-            "diagnostic": "execution_unbound",
+            "diagnostic": None if wired else "execution_unbound",
         },
         "diagnostics": diagnostics,
     }
+    status_fn = getattr(adapter, "status", None)
+    if wired and callable(status_fn):
+        with contextlib.suppress(Exception):
+            summary["adapter_status"] = status_fn()
+    return summary
 
 
 def _diagnostic(
@@ -923,6 +941,7 @@ def _source_diagnostics(
     bindings: Sequence[Binding],
     revision_id: int | None,
 ) -> list[dict[str, Any]]:
+    wired = _execution_wired(lifecycle)
     groups: dict[tuple[Any, ...], dict[str, Any]] = {}
     for binding in bindings:
         key = (
@@ -930,7 +949,6 @@ def _source_diagnostics(
             binding.environment_id,
             binding.generation_id,
             binding.module,
-            binding.qualname or "",
             binding.interpreter_path,
             binding.package_id or "",
         )
@@ -945,12 +963,16 @@ def _source_diagnostics(
                 "interpreter_path": binding.interpreter_path,
                 "package_id": binding.package_id,
                 "active_revision": revision_id,
-                "execution_wired": False,
+                "execution_wired": wired,
                 "tool_ids": [],
                 "bindings": [],
                 "diagnostics": [],
             }
             groups[key] = group
+        elif group["qualname"] != binding.qualname:
+            # A source may export several callables with distinct qualnames;
+            # source-level qualname is then not a single value.
+            group["qualname"] = None
         cast(list[str], group["tool_ids"]).append(binding.tool_id)
         cast(list[dict[str, Any]], group["bindings"]).append(binding.to_dict())
     result: list[dict[str, Any]] = []
@@ -983,11 +1005,12 @@ def _tool_diagnostics(
     bindings: Sequence[Binding],
     revision_id: int | None,
 ) -> list[dict[str, Any]]:
+    wired = _execution_wired(lifecycle)
     result: list[dict[str, Any]] = []
     for binding in bindings:
         row = binding.to_dict()
         row["active_revision"] = revision_id
-        row["execution_wired"] = False
+        row["execution_wired"] = wired
         row.update(
             _generation_status_fields(
                 lifecycle, binding.environment_id, binding.generation_id

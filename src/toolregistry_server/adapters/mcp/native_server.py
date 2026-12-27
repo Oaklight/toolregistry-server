@@ -27,6 +27,7 @@ from ..._vendor_loader import import_vendored_module
 from ...argument_validation import (
     ArgumentValidationError,
 )
+from ...environments.route import RouteAdmissionError
 from ...execution import RouteTimeout, execute_route
 from ...isolation import (
     BUSY_ERROR_CODE,
@@ -827,6 +828,17 @@ def create_native_mcp_server(
                 raise _protocol_error(BUSY_ERROR_CODE, str(exc)) from exc
             except MCPError:
                 raise
+            except RouteAdmissionError as exc:
+                logger.warning(
+                    "Environment route admission failed",
+                    tool=tool_name,
+                    code=exc.code,
+                    reason=exc.message,
+                )
+                return {
+                    "content": [{"type": "text", "text": exc.mcp_text()}],
+                    "isError": True,
+                }
             except RouteTimeout as exc:
                 return _timeout_error_response(tool_name, exc)
             except Exception:

@@ -272,6 +272,10 @@ class AdminServer:
         self._allow_private_hosts = allow_private_hosts
         self._extensions = tuple(extensions) if extensions is not None else ()
         self._source_hook = source_hook
+        if environment_lifecycle is None:
+            environment_lifecycle = getattr(registry, "_environment_lifecycle", None)
+            if environment_lifecycle is None:
+                environment_lifecycle = getattr(registry, "environment_lifecycle", None)
         self._environment_lifecycle = environment_lifecycle
         self._trusted_proxies = parse_trusted_proxies(trusted_proxies)
         # By default a loopback-bound panel answers only to loopback names;

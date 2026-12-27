@@ -8,6 +8,16 @@ from .adapter import (
     EnvironmentBindingAdapter,
     NullEnvironmentBindingAdapter,
 )
+from .binding import CoreEnvironmentBindingAdapter
+from .core_api import core_environment_available
+from .discovery import (
+    EnvironmentDiscovery,
+    EnvironmentSourceError,
+    apply_environment_source_entry,
+    discover_environment_source,
+    preview_environment_source,
+    register_environment_source,
+)
 from .errors import (
     AdmissionStoppedError,
     BindingNotFoundError,
@@ -70,6 +80,16 @@ from .provisioning import (
     validate_environment_id,
     validate_generation_id,
 )
+from .route import (
+    RouteAdmissionError,
+    admit_environment_binding,
+    map_admission_error,
+)
+from .setup import (
+    apply_environment_sources,
+    attach_environment_integration,
+    read_environment_config,
+)
 
 __all__ = [
     "ADAPTER_REASON_COMMIT",
@@ -93,8 +113,22 @@ __all__ = [
     "Binding",
     "BindingNotFoundError",
     "DrainStatus",
+    "CoreEnvironmentBindingAdapter",
     "EnvironmentBindingAdapter",
+    "EnvironmentDiscovery",
     "EnvironmentLease",
+    "EnvironmentSourceError",
+    "RouteAdmissionError",
+    "admit_environment_binding",
+    "apply_environment_source_entry",
+    "apply_environment_sources",
+    "attach_environment_integration",
+    "core_environment_available",
+    "discover_environment_source",
+    "map_admission_error",
+    "preview_environment_source",
+    "read_environment_config",
+    "register_environment_source",
     "EnvironmentLifecycle",
     "EnvironmentLifecycleError",
     "EnvironmentManifest",

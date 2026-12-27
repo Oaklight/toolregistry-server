@@ -106,6 +106,12 @@ class App:
         self.oauth_revalidator = None
         #: The gateway adapter created by :meth:`create_gateway`, if any.
         self._gateway: GatewayAdapter | None = None
+        #: Durable environment lifecycle + live binding adapter, when
+        #: configured through an environments root or config section.
+        self.environment_lifecycle = None
+        self.environment_adapter = None
+        #: Declarative environment source application results/diagnostics.
+        self.environment_source_results: list[dict] = []
 
     @property
     def gateway(self) -> GatewayAdapter | None:
@@ -195,7 +201,66 @@ class App:
             apply_profile(registry, profile)
 
         self.source_manager = manager
+        self._setup_environment_lifecycle(registry, config_file=config_path, **kwargs)
         return registry
+
+    def _setup_environment_lifecycle(
+        self, target_registry: ToolRegistry, *, config_file: str | None, **kwargs
+    ) -> None:
+        """Attach durable environment lifecycle + Core adapter, if configured."""
+        from .environments.setup import read_environment_config
+
+        registry = target_registry
+        settings = read_environment_config(config_file)
+        root = kwargs.get("environments_root") or kwargs.get("environment_root")
+        if root is None:
+            root = settings.get("root")
+        sources = settings.get("sources", [])
+        if root is None:
+            if sources:
+                logger.warning(
+                    "environment_sources configured but no environments root is set; "
+                    "bound sources were not applied (set --environments-root or "
+                    "environments.root)"
+                )
+            return
+        from .environments.setup import (
+            apply_environment_sources,
+            attach_environment_integration,
+        )
+
+        lifecycle, adapter = attach_environment_integration(
+            registry,
+            root,
+            rollback_retention=kwargs.get(
+                "environment_rollback_retention",
+                settings.get("rollback_retention", 2),
+            ),
+            takeover=bool(
+                kwargs.get("environment_takeover", settings.get("takeover", False))
+            ),
+            max_workers=int(
+                kwargs.get("environment_max_workers", settings.get("max_workers", 1))
+            ),
+        )
+        self.environment_lifecycle = lifecycle
+        self.environment_adapter = adapter
+        self.environment_source_results = apply_environment_sources(
+            lifecycle, registry, sources
+        )
+        logger.info(
+            "Managed environment lifecycle attached",
+            root=str(lifecycle.store.root),
+            bound_tools=len(adapter.bound_tool_names),
+        )
+
+    def close_environment_lifecycle(self) -> None:
+        """Relinquish ownership of the managed environment lifecycle, if any."""
+        lifecycle = self.environment_lifecycle
+        if lifecycle is not None:
+            lifecycle.close()
+            self.environment_lifecycle = None
+            self.environment_adapter = None
 
     def _make_route_table(self, registry: ToolRegistry) -> RouteTable:
         """Create a RouteTable from a registry and apply config overrides.
@@ -208,6 +273,10 @@ class App:
         from .route_table import RouteTable
 
         route_table = RouteTable(registry)
+        lifecycle = getattr(self, "environment_lifecycle", None)
+        if lifecycle is not None:
+            route_table.environment_lifecycle = lifecycle
+            route_table._environment_lifecycle = lifecycle
         manager = self.source_manager
         if manager is not None:
             apply_parameter_overrides(route_table, manager.config)
@@ -373,6 +442,7 @@ class App:
         options = dict(kwargs)
         options["registry"] = registry
         options["source_manager"] = self.source_manager
+        options["environment_lifecycle"] = getattr(self, "environment_lifecycle", None)
         gateway = GatewayAdapter.create(route_table, **options)
         self._gateway = gateway
         return gateway

@@ -392,6 +392,15 @@ class CLI:
     def _add_source_runtime_arguments(parser: argparse.ArgumentParser) -> None:
         """Add the runtime source-management flags shared by both commands."""
         parser.add_argument(
+            "--environments-root",
+            default=None,
+            metavar="PATH",
+            help=(
+                "Managed environment store root enabling durable environment "
+                "bindings and route lifecycle leases (default: disabled)"
+            ),
+        )
+        parser.add_argument(
             "--config-reload",
             action=argparse.BooleanOptionalAction,
             default=False,
@@ -653,10 +662,12 @@ class CLI:
                 "tool_timeout": getattr(parsed, "tool_timeout", None),
                 "config_reload": getattr(parsed, "config_reload", False),
                 "write_config": getattr(parsed, "config_write", True),
+                "environments_root": getattr(parsed, "environments_root", None),
             }
             if keys_db is not None:
                 options["keys_db"] = keys_db
             _drop_unset(options, "oauth")
+            _drop_unset(options, "environments_root")
             self.app.serve_openapi(**options)
         elif parsed.command == "mcp":
             from .adapters.mcp.server import resolve_public_url
@@ -694,10 +705,12 @@ class CLI:
                 "tool_timeout": getattr(parsed, "tool_timeout", None),
                 "config_reload": getattr(parsed, "config_reload", False),
                 "write_config": getattr(parsed, "config_write", True),
+                "environments_root": getattr(parsed, "environments_root", None),
             }
             if keys_db is not None:
                 options["keys_db"] = keys_db
             _drop_unset(options, "oauth")
+            _drop_unset(options, "environments_root")
             self.app.serve_mcp(**options)
         elif parsed.command == "gateway":
             self.app.serve_gateway(**self._gateway_options(config_path, parsed))
@@ -779,12 +792,14 @@ class CLI:
             "execution_log": getattr(parsed, "execution_log", None),
             "config_reload": getattr(parsed, "config_reload", False),
             "write_config": getattr(parsed, "config_write", True),
+            "environments_root": getattr(parsed, "environments_root", None),
         }
         keys_db = getattr(parsed, "keys_db", None)
         if keys_db is not None:
             options["keys_db"] = keys_db
         options["connectivity"] = connectivity
         _drop_unset(options, "oauth")
+        _drop_unset(options, "environments_root")
         return options
 
     def _dispatch_local_hub(self, parsed: argparse.Namespace) -> None:

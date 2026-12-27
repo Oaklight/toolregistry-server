@@ -34,7 +34,7 @@ from toolregistry.utils import HttpClientConfig, OpenAPIPathError
 if TYPE_CHECKING:
     from toolregistry.tool_registry import ToolRegistry
 
-_SUPPORTED_KINDS = ("openapi", "mcp", "python")
+_SUPPORTED_KINDS = ("openapi", "mcp", "python", "environment")
 #: Operations the OpenAPI integration turns into tools.  It registers
 #: ``get``/``post``/``put``/``delete`` only, so preview and registration both
 #: ignore the other methods; a ``patch`` operation would create no tool and
@@ -735,6 +735,43 @@ def _parameter_count(func: Any) -> int:
     return len([p for p in signature.parameters.values() if p.kind in kinds])
 
 
+def _is_environment_bound(payload: dict[str, Any], kind: str = "python") -> bool:
+    """Whether a source payload targets a managed environment generation."""
+    if kind == "environment":
+        return True
+    return bool(payload.get("environment_id"))
+
+
+def _environment_discovery_module():
+    from ..environments import discovery as environment_discovery
+
+    return environment_discovery
+
+
+def _require_bound_lifecycle(environment_lifecycle: Any) -> Any:
+    if environment_lifecycle is None:
+        raise SourceError(
+            "This source is bound to a managed environment but no environment "
+            "lifecycle is configured. Start the server with an environments "
+            "root (for example --environments-root PATH) or pass "
+            "environment_lifecycle=... to AdminServer."
+        )
+    return environment_lifecycle
+
+
+def _bound_preview_source(
+    registry: ToolRegistry, payload: dict[str, Any], environment_lifecycle: Any
+) -> dict[str, Any]:
+    lifecycle = _require_bound_lifecycle(environment_lifecycle)
+    discovery = _environment_discovery_module()
+    try:
+        return discovery.preview_environment_source(lifecycle, registry, payload)
+    except discovery.EnvironmentSourceError as exc:
+        raise SourceError(str(exc)) from exc
+    except RuntimeError as exc:
+        raise SourceError(str(exc)) from exc
+
+
 def _python_entries(
     payload: dict[str, Any], registry: ToolRegistry
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -763,6 +800,7 @@ def preview_source(
     payload: Any,
     *,
     allow_private_hosts: bool = False,
+    environment_lifecycle: Any | None = None,
 ) -> dict[str, Any]:
     """List what a source offers without registering anything.
 
@@ -802,6 +840,13 @@ def preview_source(
             raise SourceError(str(exc)) from exc
     elif kind == "mcp":
         entries, info = _mcp_entries(data, registry)
+    elif _is_environment_bound(data, kind):
+        bound = _bound_preview_source(registry, data, environment_lifecycle)
+        bound["kind"] = kind
+        known = set(registry.list_tools(include_disabled=True))
+        for entry in bound.get("tools", []):
+            entry["registered"] = entry.get("name") in known
+        return bound
     else:
         entries, info = _python_entries(data, registry)
 
@@ -914,6 +959,7 @@ def register_tools(
     payload: Any,
     *,
     allow_private_hosts: bool = False,
+    environment_lifecycle: Any | None = None,
 ) -> dict[str, Any]:
     """Register the picked tools of a source.
 
@@ -958,6 +1004,7 @@ def register_tools(
         if (replacement := registry.get_tool(name)) is not None
     }
 
+    bound_result: dict[str, Any] | None = None
     if kind == "openapi":
         _register_openapi_source(
             registry,
@@ -968,6 +1015,26 @@ def register_tools(
         )
     elif kind == "mcp":
         _register_mcp_source(registry, data, selected, namespace)
+    elif _is_environment_bound(data, kind):
+        lifecycle = _require_bound_lifecycle(environment_lifecycle)
+        discovery = _environment_discovery_module()
+        try:
+            bound_result = discovery.register_environment_source(
+                lifecycle,
+                registry,
+                environment_id=data.get("environment_id", ""),
+                generation_id=data.get("generation_id"),
+                module=data.get("module", ""),
+                qualname=data.get("object") or data.get("qualname"),
+                selected=selected,
+                expected_generation=data.get("expected_generation"),
+                expected_revision=data.get("expected_revision"),
+                timeout=data.get("timeout"),
+            )
+        except discovery.EnvironmentSourceError as exc:
+            raise SourceError(str(exc)) from exc
+        except RuntimeError as exc:
+            raise SourceError(str(exc)) from exc
     else:
         _register_python_source(registry, data, selected, namespace)
 
@@ -977,7 +1044,7 @@ def register_tools(
         if registry._reinstate_override(name, override_tool)
     )
     added = sorted(set(registry.list_tools(include_disabled=True)) - before)
-    return {
+    result = {
         "kind": kind,
         "registered": added,
         "count": len(added),
@@ -985,3 +1052,22 @@ def register_tools(
         "invalid_names": invalid_tool_names(added),
         "preserved_overrides": preserved,
     }
+    if bound_result is not None:
+        result.update(
+            {
+                key: value
+                for key, value in bound_result.items()
+                if key
+                not in {
+                    "kind",
+                    "registered",
+                    "count",
+                    "namespace",
+                    "invalid_names",
+                    "preserved_overrides",
+                }
+            }
+        )
+        result["registered"] = added
+        result["count"] = len(added)
+    return result

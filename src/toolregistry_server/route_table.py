@@ -21,6 +21,16 @@ from toolregistry.tool import Tool
 from toolregistry.utils import compute_schema_hash
 
 
+def _is_environment_tool(tool: Tool) -> bool:
+    """Return whether *tool* is bound to a managed target environment."""
+    metadata = getattr(tool, "metadata", None)
+    extra = getattr(metadata, "extra", None)
+    return isinstance(extra, dict) and all(
+        isinstance(extra.get(key), str)
+        for key in ("tool_id", "environment_id", "generation_id")
+    )
+
+
 def _extract_output_schema(tool: Tool) -> dict[str, Any] | None:
     """Return a tool's declared output schema, if any.
 
@@ -601,6 +611,12 @@ class RouteTable:
 
     _registry: ToolRegistry
 
+    #: Optional durable environment lifecycle used for route admission
+    #: leases; attached by :class:`~toolregistry_server.app.App` when
+    #: managed environments are configured.
+    environment_lifecycle: Any = None
+    _environment_lifecycle: Any = None
+
     #: Whether adapters publish hints derived from policy tags.  ``False``
     #: (the default) publishes only explicit declarations: a tag chosen for
     #: local permission policy must not become a client auto-approve claim.
@@ -737,7 +753,10 @@ class RouteTable:
             tool=tool,
             path=f"/tools/{namespace}/{method_name}",
             handler=tool.callable,
-            is_async=tool.is_async,
+            # Environment-bound calls bridge progress/cancel/deadlines through
+            # the host ExecutionContext; awaiting them keeps the event loop
+            # responsive and lets lease release follow terminal completion.
+            is_async=True if _is_environment_tool(tool) else tool.is_async,
             output_schema=_extract_output_schema(tool),
             enabled=self._registry.is_enabled(tool.name),
             disable_reason=self._registry.get_disable_reason(tool.name),

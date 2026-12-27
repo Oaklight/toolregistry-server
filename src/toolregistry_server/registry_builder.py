@@ -132,6 +132,34 @@ def register_python_source(
         registry: The registry to register tools into.
         source: The Python source configuration.
     """
+    environment_id = getattr(source, "environment_id", None)
+    if environment_id is not None:
+        # Environment-bound sources must never be imported in the server host.
+        # Route them through target-interpreter discovery + lifecycle commit.
+        from .environments.discovery import register_environment_source
+
+        lifecycle = getattr(registry, "_environment_lifecycle", None)
+        if lifecycle is None:
+            raise RuntimeError(
+                "environment-bound Python source requires a configured "
+                "environment lifecycle (set --environments-root or "
+                "environments.root)"
+            )
+        register_environment_source(
+            lifecycle,
+            registry,
+            environment_id=str(environment_id),
+            generation_id=getattr(source, "generation_id", None),
+            module=str(
+                getattr(source, "module_path", None)
+                or getattr(source, "module", None)
+                or ""
+            ),
+            qualname=getattr(source, "qualname", None),
+            selected=getattr(source, "selected", None),
+        )
+        return
+
     ns: bool | str = source.namespace if source.namespace else False
 
     if source.class_path:
