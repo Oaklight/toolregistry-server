@@ -16,7 +16,8 @@ Core 绑定适配器、路由准入租约以及环境绑定来源发现。端到
 | `binding` | `CoreEnvironmentBindingAdapter`，把生命周期修订桥接到 Core 注册表/引擎绑定 |
 | `discovery` | `EnvironmentDiscovery`、`EnvironmentSourceError`、`discover_environment_source`、`preview_environment_source`、`register_environment_source`、`apply_environment_source_entry` |
 | `route` | `RouteAdmissionError`、`admit_environment_binding`、`map_admission_error` |
-| `setup` | `read_environment_config`、`attach_environment_integration`、`apply_environment_sources`、`core_environment_available` |
+| `core_api` | 惰性访问公开 Core 环境 API 与特性检测 —— `core_environment_available`、`require_core_environment`、`open_environment_worker`、`environment_binding_for_tool` |
+| `setup` | `read_environment_config`、`attach_environment_integration`、`apply_environment_sources` |
 
 目标发现与实时注册需要提供公开 `toolregistry.environment` API 的 Core；
 `core_environment_available()` 报告已安装的 Core 是否提供所需公开符号（已发布下限早于
