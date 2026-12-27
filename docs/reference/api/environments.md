@@ -18,7 +18,8 @@ end-to-end workflow is documented in the
 | `binding` | `CoreEnvironmentBindingAdapter` bridging lifecycle revisions to Core registry/engine bindings |
 | `discovery` | `EnvironmentDiscovery`, `EnvironmentSourceError`, `discover_environment_source`, `preview_environment_source`, `register_environment_source`, `apply_environment_source_entry` |
 | `route` | `RouteAdmissionError`, `admit_environment_binding`, `map_admission_error` |
-| `setup` | `read_environment_config`, `attach_environment_integration`, `apply_environment_sources`, `core_environment_available` |
+| `core_api` | Lazy public Core environment API access and feature detection — `core_environment_available`, `require_core_environment`, `open_environment_worker`, `environment_binding_for_tool` |
+| `setup` | `read_environment_config`, `attach_environment_integration`, `apply_environment_sources` |
 
 Target discovery and live registration require a Core exposing the public
 `toolregistry.environment` API; `core_environment_available()` reports whether
