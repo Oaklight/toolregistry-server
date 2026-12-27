@@ -304,6 +304,8 @@ def test_invalid_requests_rejected() -> None:
         ProvisioningRequest(probe_timeout=-1.0)
     with pytest.raises(InvalidProvisioningRequest):
         ProvisioningRequest(venv_timeout=float("inf"))
+    with pytest.raises(InvalidProvisioningRequest):
+        ProvisioningRequest(requirements=("-r", "requirements.txt"))
 
 
 def test_missing_local_inputs_fail_before_staging(tmp_path: Path) -> None:

@@ -245,6 +245,11 @@ class ProvisioningRequest:
         object.__setattr__(
             self, "probe_imports", _string_tuple(self.probe_imports, "probe_imports")
         )
+        for requirement in self.requirements:
+            if requirement.startswith("-"):
+                raise InvalidProvisioningRequest(
+                    f"requirements entries must not start with '-': {requirement!r}"
+                )
         object.__setattr__(
             self, "index_url", _optional_string(self.index_url, "index_url")
         )
