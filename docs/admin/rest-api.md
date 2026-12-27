@@ -71,6 +71,46 @@ Source secrets are never returned in full. In both responses, every `env`,
 the configuration still stores the real values. A `name_sep` update applies to
 the running registry only and returns `{"name_sep": ..., "saved": false}`.
 
+### Managed Environments
+
+All environment routes inherit the admin panel's Host, same-origin/CSRF,
+JSON-media-type and auth middleware. Without an attached lifecycle,
+`GET /api/environments` returns `200` with `available: false` and
+`environment_lifecycle_unbound`; other environment routes return `503`.
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/api/environments` | Lifecycle overview, diagnostics, active revision, environments, packages, sources, tools and capabilities |
+| `GET` | `/api/environments/packages` | Distribution inventory per generation and aggregated installs |
+| `GET` | `/api/environments/sources` | Active bindings grouped by source |
+| `GET` | `/api/environments/tools` | Active bindings per tool |
+| `GET` | `/api/environments/revisions` | Committed revision history |
+| `GET` | `/api/environments/revisions/{revision_id}` | Revision detail |
+| `GET` | `/api/environments/recovery` | Restart recovery report and diagnostics |
+| `GET` | `/api/environments/{environment_id}` | Environment detail with active snapshot, rollback pins, generations, packages, sources and tools |
+| `GET` | `/api/environments/{environment_id}/generations/{generation_id}` | Generation view, manifest/inventory/probe diagnostics, drain status and bindings |
+| `GET` | `/api/environments/{environment_id}/generations/{generation_id}/drain` | Drain observation; optional `?wait=<seconds>` (0–300) |
+| `POST` | `/api/environments/stage` | Stage a provisioning request without activation (requires admin auth) |
+| `POST` | `/api/environments/{environment_id}/commit` | CAS commit of a staged generation and bindings |
+| `POST` | `/api/environments/{environment_id}/upgrade` | Stage and commit transactionally (requires admin auth) |
+| `POST` | `/api/environments/{environment_id}/rollback` | CAS rollback to a retained rollback pin or `target_generation` |
+| `POST` | `/api/environments/{environment_id}/uninstall` | Stop admission and remove active bindings (idempotent) |
+| `POST` | `/api/environments/{environment_id}/generations/{generation_id}/quarantine` | Quarantine a generation (`reason` required) |
+| `POST` | `/api/environments/{environment_id}/generations/{generation_id}/clear-quarantine` | Revalidate and clear quarantine |
+| `POST` | `/api/environments/gc` | `{"dry_run": true}` preview (default) or `{"dry_run": false}` collect |
+
+Environment errors return `{"error": code, "message": ..., "hint": ..., "details": ...}`.
+Common codes include `revision_conflict` (409), `admission_stopped` (409),
+`generation_not_active` (409), `generation_quarantined` (423),
+`binding_not_found` (404), `lifecycle_adapter_error` (502, with
+`committed: true`, `revision_id`, `reason`), `probe_failed` /
+`installation_failed` / `resolver_unavailable` (422) and
+`invalid_provisioning_request` / `invalid_binding` (400). Commit, upgrade and
+rollback require `expected_generation` (null when not installed) and accept an
+optional `expected_revision`. See the
+[Managed Environments guide](../guides/environments.md)
+for full request fields, error details and status mapping.
+
 ## API Examples
 
 === "List Tools"

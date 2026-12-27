@@ -29,6 +29,7 @@ toolregistry-server [options] <subcommand> [subcommand-options]
 | `--profile PROFILE` | Deployment profile: `remote`, `local`, or a profile declared under `profiles:` in the config file |
 | `--config-reload` / `--no-config-reload` | Watch the config file and apply a source-level diff when it changes (default: disabled) |
 | `--no-config-write` | Keep runtime source changes in memory; never rewrite the config file |
+| `--environments-root PATH` | Managed environment store root enabling durable environment bindings and route lifecycle leases (default: disabled). Accepted by `openapi`, `mcp`, `gateway` and `local-hub` |
 
 ## Subcommands
 

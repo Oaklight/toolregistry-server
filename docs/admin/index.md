@@ -21,6 +21,7 @@ The Admin Panel is designed with the following principles:
 - Export/import registry state
 - Web UI for visual management with responsive layout
 - Bilingual interface (English / Chinese) with instant language switching
+- Managed environment diagnostics and lifecycle actions (provision, commit, upgrade, rollback, uninstall, quarantine, GC) when a lifecycle is attached
 
 ### Screenshots
 

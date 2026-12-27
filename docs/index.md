@@ -96,6 +96,7 @@ App().serve_openapi(registry=registry, host="0.0.0.0", port=8000)
 - **Authentication** — built-in Bearer token support via `auth.load_tokens()`
 - **Route Table** — internal routing layer (`RouteEntry` objects) bridging registry and adapters
 - **Dynamic Enable/Disable** — toggle tools at runtime without restart
+- **Managed Environments** — provision isolated venvs, durable generation lifecycle revisions and lease-pinned execution of target-environment tools without host imports
 - **ETag Caching** — efficient HTTP caching via ETag headers
 
 ## Architecture

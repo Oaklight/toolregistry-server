@@ -1,6 +1,6 @@
 # Configuration
 
-The CLI loads tool sources from JSONC or YAML configuration files. Three source types are supported: Python classes/modules, MCP servers, and OpenAPI endpoints.
+The CLI loads tool sources from JSONC or YAML configuration files. Three source types are supported: Python classes/modules, MCP servers, and OpenAPI endpoints. Managed target environments add server-owned `environments` and `environment_sources` sections alongside the standard `tools` section.
 
 Configuration parsing is powered by `toolregistry.config.load_config()` from the [ToolRegistry](https://toolregistry.readthedocs.io/en/latest/usage/configuration/) core library.
 
@@ -170,6 +170,38 @@ tools:
 ```
 
 The flag applies to that source only. For `mcp` it covers the URL transports (SSE, streamable HTTP, WebSocket); a `stdio` source has no URL and is unaffected. For `openapi` it covers the spec URL and the base URL the tools use (`servers[0]` or the configured `base_url`). The admin panel has its own switch: `enable_admin(allow_private_hosts=True)`.
+
+## Managed Environments
+
+A managed environment root enables durable environment bindings and route
+lifecycle leases. Set it with `--environments-root PATH` or the `environments`
+config section; relative `root` paths resolve against the config file
+directory:
+
+```yaml
+environments:
+  root: ./environments        # default: disabled
+  rollback_retention: 2       # retained rollback snapshots per environment (default 2; 0 disables pins)
+  max_workers: 1              # worker capacity hint per generation group (default 1)
+  takeover: false             # force reconciliation over another recorded owner pid (default false)
+
+environment_sources:
+  - environment_id: env-left
+    module: left
+    selected: [version, add]
+    # optional: generation_id, qualname (or object; not both)
+```
+
+`environment_sources` binds callables from managed generations through the
+durable lifecycle; the server host never imports the target module. Each entry
+requires `environment_id` and `module`, and accepts optional `generation_id`,
+`qualname` (or `object`, not both) and `selected`. Entries already bound by the
+active revision with the same source identity and tool set are idempotent
+no-ops on restart; per-entry failures are logged and reported on
+`App.environment_source_results`. If `environment_sources` is configured
+without an environments root, a warning is logged and the sources are not
+applied. See [Managed Environments](environments.md) for provisioning,
+lifecycle and Admin API details.
 
 ## Filtering Modes
 

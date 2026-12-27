@@ -10,7 +10,10 @@ the selected section's content on the right.
 - **Tools**: every registered tool, grouped by namespace, with the overview
   strip, the filters and the per-tool and per-namespace controls
 - **Sources**: where the tools came from, plus **Add source** — the form that
-  connects an OpenAPI, MCP or Python source and picks the tools to keep
+  connects an OpenAPI, MCP, Python or managed environment source and picks the tools to keep
+- **Environments**: managed environment lifecycle, provisioning, generations,
+  packages, sources, tools, revisions, recovery and garbage collection (reports
+  unbound diagnostics when no lifecycle is attached)
 - **Logs**: execution history with filtering options
 - **Permissions**: the evaluated policy result per tool
 - **Schema**: the schemas published to models, plus the discover index
@@ -122,8 +125,10 @@ offers **before anything is registered**:
 
 1. Pick the kind — **OpenAPI** (an `http(s)` spec URL; local paths are read
    only from operator configuration, not this form), **MCP** (server URL, or a
-   stdio command) or **Python** (a module, optionally narrowed to a class or
-   function).
+   stdio command), **Python** (a module, optionally narrowed to a class or
+   function), or an environment-bound Python source when a managed environment
+   lifecycle is attached (choose the environment/generation and module; discovery
+   runs in the target interpreter and the host never imports it).
 2. Optionally set a namespace; preview names include it, so what you tick is
    exactly what gets registered.
 3. For OpenAPI and MCP sources, set **Authentication** — a bearer token, basic
@@ -160,7 +165,9 @@ cannot be resolved before substitution.
 Errors — an unreachable server, an unimportable module, a spec without
 `servers[]` — are reported in the panel instead of being registered silently.
 A server that requires a token reports an empty error; the panel says so and
-points at the Authentication fields.
+points at the Authentication fields. Python and environment-bound Python
+sources require an authenticated panel (`auth_token`); an anonymous request is
+refused with `403`.
 
 Names that a model API would reject are flagged before registration. OpenAI and
 Anthropic accept `[A-Za-z0-9_-]` up to 64 characters, and Gemini additionally
@@ -168,6 +175,34 @@ allows dots, so a name such as `fs/file_search_glob` — which an MCP server may
 advertise — is stored faithfully by the registry but makes a provider schema
 invalid. The preview lists the offending names, and a tool whose registered
 name is outside the strict set carries a `!` badge in the Tools table.
+
+## Environments
+
+The **Environments** tab manages durable target environments when a lifecycle is
+attached (for example with `--environments-root PATH` or
+`AdminServer(..., environment_lifecycle=...)`):
+
+- **Status banner**: shows the lifecycle root, whether a binding adapter is
+  bound, and whether execution is wired (`execution.wired` plus
+  `adapter_status` for the live Core adapter), or honest `adapter_unbound` /
+  `execution_unbound` diagnostics.
+- **Stage / Upgrade (Provision)**: enter requirements, constraints files,
+  find links/wheelhouse, probe imports, index/extra index URLs, resolver and
+  resolver path, base python, timeouts, offline/no-deps, expected
+  generation/revision and bindings JSON. **Stage generation** provisions
+  without activation; **Upgrade environment** stages and commits
+  transactionally. Provisioning runs local commands and requires admin
+  authentication.
+- **Action result/detail**: shows structured error code, message, hint and
+  details (including the committed-adapter warning when durable state committed
+  but live sync failed).
+- **Recovery, Quarantine & Garbage Collection**: shows the restart recovery
+  report and provides GC dry-run (deletes nothing) and GC collect actions.
+- **Environment cards**: generations, leases, drain and quarantine diagnostics,
+  with Observe drain, Inspect, Rollback (latest pin or a chosen pin),
+  Uninstall, Quarantine and Clear quarantine actions.
+- **Panels**: independent views of packages/probe diagnostics, active sources,
+  active tools and committed revisions.
 
 ## Tool Management
 

@@ -20,6 +20,12 @@ This section provides detailed API documentation for all modules in `toolregistr
 |--------|-------------|
 | [RouteTable](core/route_table.md) | Central routing layer — `RouteTable` and `RouteEntry` classes |
 
+## Managed Environments
+
+| Module | Description |
+|--------|-------------|
+| [Environments](environments.md) | Provisioning, durable lifecycle, live binding adapter, route admission and environment-bound source discovery |
+
 ## Adapters
 
 | Module | Description |

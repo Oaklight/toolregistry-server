@@ -119,6 +119,7 @@ nav:
       - Quick Start: get-started/quickstart.md
   - Guides:
       - Configuration: guides/configuration.md
+      - Managed Environments: guides/environments.md
       - Authentication: guides/authentication.md
       - OAuth Deployment: guides/oauth-deployment.md
       - OAuth Clients: guides/oauth-clients.md
@@ -150,6 +151,7 @@ nav:
           - CLI: reference/api/cli.md
           - ServerIdentity: reference/api/server_identity.md
           - RouteTable & RouteEntry: reference/api/core/route_table.md
+          - Environments: reference/api/environments.md
           - OpenAPI Module: reference/api/openapi.md
           - MCP Module: reference/api/mcp.md
           - Auth Module: reference/api/auth.md

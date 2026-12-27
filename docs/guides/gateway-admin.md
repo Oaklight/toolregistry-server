@@ -44,6 +44,12 @@ toolregistry-server gateway \
   contract violation prevents startup, and the default configuration does not
   enable the frontend.
 
+When the gateway is started with `--environments-root PATH` (or
+`environments.root`), the panel's built-in **Environments** tab shares that
+managed-environment lifecycle, reports live `execution.wired` diagnostics, and
+runs provisioning/admin actions under the same operator token. Without a
+lifecycle the tab reports unbound diagnostics.
+
 Once enabled, the panel shell is served at the mount path, `http://host:8000/admin/`
 by default. The Gateway tab opens on **Keys**. With that default mount, its
 public API routes include `/admin/ext/gateway/keys`,

@@ -83,6 +83,23 @@ This check exists because the failure used to arrive later: with `regex`
 installed every call to the tool failed with a 500, and without it the
 constraint was silently dropped.
 
+## Managed Environments
+
+A managed environment lifecycle is attached to the admin panel in one of two ways:
+
+- `AdminServer(..., environment_lifecycle=lifecycle)` (or set `AdminApp.environment_lifecycle`) for an explicit lifecycle;
+- otherwise the admin server uses the lifecycle attached to the registry (for example by `App` when started with `--environments-root PATH` or `environments.root`).
+
+Without a lifecycle, `GET /api/environments` reports `available: false`
+(`environment_lifecycle_unbound`) and the other environment routes return
+`503`; the **Environments** tab explains that no lifecycle is attached.
+`stage` and `upgrade` run local interpreter, resolver and probe commands and
+require admin authentication (`403 forbidden_environment_provisioning` on an
+unauthenticated panel). Environment-bound source preview/register requests also
+require authentication, like `python` sources. See the
+[Managed Environments guide](../guides/environments.md) for lifecycle, API and
+UI details.
+
 ## AdminInfo Object
 
 The `enable_admin()` method returns an `AdminInfo` object with the following attributes:
