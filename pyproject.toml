@@ -32,12 +32,11 @@ keywords = [
     "agentic-ai",
     "toolregistry",
 ]
-# Core 0.23.0 is the floor: it provides the complete progressive-result
-# contract and execution facades used by the OpenAPI and MCP transports.
+# Core 0.24.0 provides the public toolregistry.environment API for managed tools.
 # The server also imports the post-layout module paths (`toolregistry.tools.*`,
 # `toolregistry.transport.*`, `toolregistry.executor.*`), uses
 # `ToolConfig.tool_parameters`, and relies on the gateway admin contract.
-dependencies = ["toolregistry>=0.23.0,<1.0.0"]
+dependencies = ["toolregistry>=0.24.0,<1.0.0"]
 
 [project.optional-dependencies]
 # The standalone ``openapi`` command runs on the vendored httpserver, and its
