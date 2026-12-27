@@ -192,6 +192,11 @@ jobs:
       # Managed target-environment integration spans the Server adapter,
       # OpenAPI/MCP execution, lease admission and the Core environment
       # workers (V8, #552).  It needs core master's public environment API.
+      # Install the optional PTC runtime so the multi-tool PTC program test
+      # actually executes here (the Server package does not depend on it).
+      - name: Install optional PTC runtime for environment tests
+        run: python -m pip install "codecell>=0.4.1,<0.5.0"
+
       - name: Run environment integration tests
         run: python -m pytest tests/test_environment_integration.py -q
 
