@@ -294,6 +294,7 @@ class GatewayAdapter(Adapter):
         registry: Any = None,
         admin_allow_private_hosts: bool = False,
         connectivity: Any = None,
+        environment_lifecycle: Any = None,
     ) -> None:
         super().__init__(route_table)
         if backend != "httpserver":
@@ -385,6 +386,15 @@ class GatewayAdapter(Adapter):
         panel_key_store = self._key_store
         if panel_key_store is None and self._principal_resolver is not None:
             panel_key_store = getattr(self._principal_resolver, "store", None)
+        if environment_lifecycle is None:
+            environment_lifecycle = getattr(
+                self._route_table, "environment_lifecycle", None
+            )
+            if environment_lifecycle is None:
+                environment_lifecycle = getattr(
+                    panel_registry, "_environment_lifecycle", None
+                )
+        self._environment_lifecycle = environment_lifecycle
         self._admin_host = GatewayAdminHost(
             registry=panel_registry,
             frontends=self,
@@ -395,6 +405,7 @@ class GatewayAdapter(Adapter):
             client_limiter=self._client_limiter,
             route_table=self._route_table,
             operator_tokens=self._tokens,
+            environment_lifecycle=self._environment_lifecycle,
         )
         from .admin_proxy import create_admin_proxy
         from .native_app import NativeGatewayApp
@@ -1438,6 +1449,7 @@ class GatewayAdapter(Adapter):
             registry=kwargs.get("registry"),
             admin_allow_private_hosts=kwargs.get("admin_allow_private_hosts", False),
             connectivity=connectivity,
+            environment_lifecycle=kwargs.get("environment_lifecycle"),
         )
 
     @classmethod

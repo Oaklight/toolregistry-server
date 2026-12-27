@@ -125,6 +125,157 @@ def _request_cancel(ctx: Any) -> None:
         cancel()
 
 
+def _route_environment_binding(route: Any) -> Any | None:
+    """Return environment binding metadata for an environment-bound route."""
+    tool = getattr(route, "tool", None)
+    if tool is None:
+        return None
+    metadata = getattr(tool, "metadata", None)
+    extra = getattr(metadata, "extra", None)
+    marked = isinstance(extra, dict) and all(
+        isinstance(extra.get(key), str)
+        for key in ("tool_id", "environment_id", "generation_id")
+    )
+    if not marked:
+        # Preserve the embedded fast path with no Core environment lookup.
+        return None
+    core_api: Any = None
+    try:
+        import importlib
+
+        core_api = importlib.import_module("toolregistry_server.environments.core_api")
+    except ImportError:  # pragma: no cover - defensive
+        core_api = None
+    if core_api is not None:
+        binding = core_api.environment_binding_for_tool(tool)
+        if binding is not None:
+            return binding
+    metadata = getattr(tool, "metadata", None)
+    extra = getattr(metadata, "extra", None)
+    if isinstance(extra, dict):
+        tool_id = extra.get("tool_id")
+        environment_id = extra.get("environment_id")
+        generation_id = extra.get("generation_id")
+        if (
+            isinstance(tool_id, str)
+            and isinstance(environment_id, str)
+            and isinstance(generation_id, str)
+        ):
+            from types import SimpleNamespace
+
+            return SimpleNamespace(
+                tool_id=tool_id,
+                environment_id=environment_id,
+                generation_id=generation_id,
+                interpreter=extra.get("interpreter"),
+                source_id=extra.get("source_id"),
+                module=extra.get("module"),
+                qualname=extra.get("qualname"),
+                schema=extra.get("schema"),
+            )
+    return None
+
+
+def _environment_lifecycle(registry: Any, route: Any) -> Any | None:
+    """Locate the configured EnvironmentLifecycle for a route call."""
+    for holder in (registry, getattr(route, "_table_ref", None)):
+        if holder is None:
+            continue
+        lifecycle = getattr(holder, "_environment_lifecycle", None)
+        if lifecycle is None:
+            lifecycle = getattr(holder, "environment_lifecycle", None)
+        if lifecycle is not None:
+            return lifecycle
+    return None
+
+
+#: Bounded wait for a cancelled environment call to reach terminal completion
+#: before its pinned generation lease is released.
+ENVIRONMENT_CANCEL_SETTLE_SECONDS = 2.0
+
+
+async def _await_environment_cancel(task: asyncio.Future[Any], ctx: Any) -> None:
+    """Cancel an environment call and wait for it to reach terminal state."""
+    _request_cancel(ctx)
+    if not task.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait({task}, timeout=ENVIRONMENT_CANCEL_SETTLE_SECONDS)
+    if not task.done():
+        task.cancel()
+        _request_cancel(ctx)
+        with contextlib.suppress(BaseException):
+            await asyncio.gather(task, return_exceptions=True)
+    if task.done() and not task.cancelled():
+        with contextlib.suppress(BaseException):
+            task.exception()
+
+
+async def _run_environment(
+    route: Any,
+    tool_name: str,
+    handler: Callable[..., Any],
+    arguments: dict[str, Any],
+    ctx: Any,
+    timeout: float | None,
+    binding: Any,
+    registry: Any,
+) -> Any:
+    """Admit, lease and execute one environment-bound route call.
+
+    The lease pins the generation through terminal completion (result, error,
+    timeout cancellation or transport disconnect) and is always released.
+    """
+    from .environments.route import (
+        admit_environment_binding,
+        map_environment_execution_error,
+    )
+
+    lifecycle = _environment_lifecycle(registry, route)
+    lease = admit_environment_binding(lifecycle, binding)
+    call_arguments = dict(arguments)
+    if ctx is not None and (
+        _wants_context(handler) or bool(getattr(handler, "_accepts_ctx", False))
+    ):
+        call_arguments[CONTEXT_PARAM] = ctx
+    elif ctx is not None:
+        # Environment callables accept a host ExecutionContext for progress
+        # and cancellation even when signature introspection is unavailable.
+        call_arguments[CONTEXT_PARAM] = ctx
+
+    async def invoke() -> Any:
+        result = handler(**call_arguments)
+        if inspect.isawaitable(result):
+            return await result
+        return result
+
+    task = asyncio.ensure_future(invoke())
+    try:
+        if timeout is None:
+            try:
+                return await task
+            except Exception as exc:
+                mapped = map_environment_execution_error(exc, binding)
+                if mapped is not None:
+                    raise mapped from exc
+                raise
+        done, _ = await asyncio.wait({task}, timeout=timeout)
+        if not done:
+            await _await_environment_cancel(task, ctx)
+            raise RouteTimeout(tool_name, timeout)
+        try:
+            return task.result()
+        except Exception as exc:
+            mapped = map_environment_execution_error(exc, binding)
+            if mapped is not None:
+                raise mapped from exc
+            raise
+    except asyncio.CancelledError:
+        await _await_environment_cancel(task, ctx)
+        raise
+    finally:
+        lease.release()
+
+
 def _resolve(
     route: Any,
     arguments: dict[str, Any],
@@ -181,28 +332,43 @@ async def _run(
     timeout: float | None,
     flight: _Flight,
     on_progress: Callable[[Any], None] | None = None,
+    *,
+    registry: Any = None,
 ) -> Any:
     handler, arguments = _resolve(route, arguments, session_ctx, sessions, prepare)
     ctx = _new_context()
     unsubscribe = None
     if ctx is not None and on_progress is not None:
         unsubscribe = ctx._add_progress_listener(on_progress)
-    task = asyncio.ensure_future(_call(route, handler, arguments, ctx, flight))
+    environment_binding = _route_environment_binding(route)
     try:
-        if timeout is None:
-            return await task
-        done, _ = await asyncio.wait({task}, timeout=timeout)
-        if not done:
+        if environment_binding is not None:
+            return await _run_environment(
+                route,
+                tool_name,
+                handler,
+                arguments,
+                ctx,
+                timeout,
+                environment_binding,
+                registry,
+            )
+        task = asyncio.ensure_future(_call(route, handler, arguments, ctx, flight))
+        try:
+            if timeout is None:
+                return await task
+            done, _ = await asyncio.wait({task}, timeout=timeout)
+            if not done:
+                task.cancel()
+                _request_cancel(ctx)
+                await asyncio.gather(task, return_exceptions=True)
+                raise RouteTimeout(tool_name, timeout)
+            return task.result()
+        except asyncio.CancelledError:
+            # The transport dropped the call (client gone, session closed).
             task.cancel()
             _request_cancel(ctx)
-            await asyncio.gather(task, return_exceptions=True)
-            raise RouteTimeout(tool_name, timeout)
-        return task.result()
-    except asyncio.CancelledError:
-        # The transport dropped the call (client gone, session closed).
-        task.cancel()
-        _request_cancel(ctx)
-        raise
+            raise
     finally:
         if callable(unsubscribe):
             unsubscribe()
@@ -311,6 +477,7 @@ async def execute_route(
             timeout,
             flight,
             on_progress,
+            registry=registry,
         )
         return RouteExecution(result, started)
     except BaseException as exc:

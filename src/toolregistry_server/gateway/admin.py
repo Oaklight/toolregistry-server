@@ -588,6 +588,7 @@ class GatewayAdminHost:
         client_limiter: Any = None,
         route_table: Any = None,
         operator_tokens: Sequence[str] = (),
+        environment_lifecycle: Any = None,
     ) -> None:
         self._registry = registry
         self._frontends = frontends
@@ -597,6 +598,11 @@ class GatewayAdminHost:
         self._allow_private_hosts = allow_private_hosts
         self._client_limiter = client_limiter
         self._route_table = route_table
+        self._environment_lifecycle = environment_lifecycle
+        if self._environment_lifecycle is None:
+            self._environment_lifecycle = getattr(
+                registry, "_environment_lifecycle", None
+            )
         self._operator_tokens = tuple(token for token in operator_tokens if token)
         self._server: Any = None
         self._port: int | None = None
@@ -667,6 +673,7 @@ class GatewayAdminHost:
             # condition for disabling the allowlist.
             allowed_hosts=(),
             allow_private_hosts=self._allow_private_hosts,
+            environment_lifecycle=self._environment_lifecycle,
             **trusted,
         )
 

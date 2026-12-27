@@ -1547,7 +1547,7 @@ def _refuse_local_command(request: Request, data: dict[str, Any]) -> Response | 
     if _app(request).auth is not None:
         return None
     kind = data.get("kind")
-    if kind == "python":
+    if kind == "python" or kind == "environment":
         return _error_response(
             403,
             "Forbidden",
@@ -1596,6 +1596,7 @@ def _preview_source(request: Request) -> Response:
             kind,
             data,
             allow_private_hosts=app.allow_private_hosts,
+            environment_lifecycle=getattr(app, "environment_lifecycle", None),
         )
     except SourceError as e:
         return _error_response(400, "Bad Request", str(e))
@@ -1624,12 +1625,13 @@ def _register_source(request: Request) -> Response:
             kind,
             data,
             allow_private_hosts=app.allow_private_hosts,
+            environment_lifecycle=getattr(app, "environment_lifecycle", None),
         )
     except SourceError as e:
         return _error_response(400, "Bad Request", str(e))
 
     hook = app.source_hook
-    if hook is None:
+    if hook is None or result.get("persistence") == "environment_lifecycle":
         return _json_response(result)
 
     change = SourceChange(
