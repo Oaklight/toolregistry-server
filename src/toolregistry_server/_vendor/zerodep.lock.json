@@ -1,5 +1,5 @@
 {
-  "generated_by": "zerodep 2026.12.24.1",
+  "generated_by": "zerodep 2026.12.24",
   "lock_version": 1,
   "modules": {
     "dotenv": {
@@ -60,11 +60,11 @@
     },
     "mcp_server": {
       "files": {
-        "mcp_server.py": "db45263d13d438864979b44605c4f45fce172117c6e52e17c11e55b161631902"
+        "mcp_server.py": "de3481b82660d6d3cc05cfd58277485053032ebbe8a1965e1c5a533a84772093"
       },
       "requested": true,
-      "upstream_hash": "90ac57a922517e9d8d98fdb9e626bb5a660c9fca93fc21eae00caab1897e7a9e",
-      "version": "0.1.0"
+      "upstream_hash": "c9d5575145e7ddb01940174d938642921f183095ab59ed372997c05e0ecb904c",
+      "version": "0.1.1"
     },
     "sse": {
       "files": {
@@ -84,7 +84,7 @@
     }
   },
   "source": {
-    "ref": "6ccd45e5c3fb7332cdbc7f3f7401d1f0d1d6e5e9",
+    "ref": "v2026.12.25",
     "repo": "Oaklight/zerodep"
   }
 }
