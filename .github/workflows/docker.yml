@@ -1,0 +1,129 @@
+name: Docker
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Version to build (e.g. 0.13.0)"
+        required: true
+        type: string
+      testpypi:
+        description: "Install from Test PyPI instead of PyPI"
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: true
+      DOCKERHUB_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version to build (e.g. 0.13.0)"
+        required: true
+        type: string
+      testpypi:
+        description: "Install from Test PyPI instead of PyPI"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract version
+        id: meta
+        run: |
+          VERSION="${{ inputs.tag }}"
+          VERSION="${VERSION#v}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          # A pre-release keeps its version tag but must not move `latest`.
+          if printf '%s' "$VERSION" \
+            | grep -Eq '(\.dev[0-9]+|a[0-9]+|b[0-9]+|rc[0-9]+)$'; then
+            echo "final=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "final=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ensure dist/ exists
+        run: mkdir -p dist
+
+      - name: Wait for PyPI availability
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          if [ "${{ inputs.testpypi }}" = "true" ]; then
+            SIMPLE_URL="https://test.pypi.org/simple/toolregistry-server/"
+            LABEL="Test PyPI"
+          else
+            SIMPLE_URL="https://pypi.org/simple/toolregistry-server/"
+            LABEL="PyPI"
+          fi
+          # Poll the simple index, not the JSON API: pip resolves against
+          # /simple/, and its CDN cache can lag the JSON endpoint by more
+          # than a minute.
+          echo "Waiting for toolregistry-server==$VERSION on $LABEL..."
+          for i in $(seq 1 30); do
+            if curl -fsS "$SIMPLE_URL" | grep -q "toolregistry_server-${VERSION}-"; then
+              echo "Found on $LABEL (attempt $i)"
+              exit 0
+            fi
+            echo "  Attempt $i/30: waiting 20s..."
+            sleep 20
+          done
+          echo "::error::toolregistry_server-${VERSION} not on $LABEL after 10 minutes"
+          exit 1
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Determine tags
+        id: tags
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          IMAGE="oaklight/toolregistry-server"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || \
+             [ "${{ steps.meta.outputs.final }}" != "true" ]; then
+            # Manual trigger or pre-release: version tag only
+            # (don't overwrite :latest)
+            echo "tags=${IMAGE}:${VERSION}" >> "$GITHUB_OUTPUT"
+          else
+            # Called from release.yml: version + latest
+            echo "tags=${IMAGE}:${VERSION},${IMAGE}:latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Prepare build args
+        id: build-args
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          ARGS="PACKAGE_VERSION=${VERSION}"
+          if [ "${{ inputs.testpypi }}" = "true" ]; then
+            ARGS="${ARGS}
+          EXTRA_INDEX_URL=https://test.pypi.org/simple/"
+          fi
+          echo "args<<EOF" >> "$GITHUB_OUTPUT"
+          echo "$ARGS" >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: ${{ steps.build-args.outputs.args }}
+          tags: ${{ steps.tags.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

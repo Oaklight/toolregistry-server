@@ -4,9 +4,34 @@
 PACKAGE_NAME := toolregistry-server
 DIST_DIR := dist
 VERSION := $(shell grep -oE '__version__[[:space:]]*=[[:space:]]*"[^"]+"' src/toolregistry_server/__init__.py | grep -oE '"[^"]+"' | tr -d '"' || echo "0.1.0")
+DOCKER_IMAGE := oaklight/toolregistry-server
+
+# Optional variables
+V ?= $(VERSION)
+PYPI_MIRROR ?=
+REGISTRY_MIRROR ?=
+WHEEL ?=
 
 # Default target
 all: lint test build
+
+# ──────────────────────────────────────────────
+# Docker
+# ──────────────────────────────────────────────
+
+# Build Docker image
+build-docker:
+	@mkdir -p $(DIST_DIR)
+	cd docker && $(MAKE) build MIRROR=$(PYPI_MIRROR) REGISTRY_MIRROR=$(REGISTRY_MIRROR) WHEEL=$(WHEEL)
+
+# Push Docker image to registry
+push-docker:
+	cd docker && $(MAKE) push
+
+# Clean Docker images
+clean-docker:
+	cd docker && docker rmi $(DOCKER_IMAGE):latest 2>/dev/null || true
+	cd docker && docker rmi $(DOCKER_IMAGE):$(VERSION) 2>/dev/null || true
 
 # ──────────────────────────────────────────────
 # Linting & Type Checking
@@ -82,9 +107,14 @@ help:
 	@echo "  push   - Push the package to PyPI"
 	@echo "  clean  - Clean up build and distribution files"
 	@echo ""
+	@echo "Docker targets:"
+	@echo "  build-docker   - Build the Docker image"
+	@echo "  push-docker    - Push the Docker image"
+	@echo "  clean-docker   - Remove the local Docker images"
+	@echo ""
 	@echo "Composite targets:"
 	@echo "  all            - Run lint, test, and build (default)"
 	@echo ""
 	@echo "Detected version: $(VERSION)"
 
-.PHONY: all lint fmt test build push clean help
+.PHONY: all lint fmt test build push clean build-docker push-docker clean-docker help
