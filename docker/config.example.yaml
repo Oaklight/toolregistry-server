@@ -1,0 +1,28 @@
+# ToolRegistry Server configuration.
+#
+# The default container command reads /config/config.yaml.  Mount your own
+# file there, or mount a directory that contains it:
+#
+#   docker run -v "$PWD/config:/config" -p 8000:8000 \
+#     oaklight/toolregistry-server:latest
+#
+# Sources are listed under `tools`.  An empty list starts a server with no
+# tools; add sources through the admin panel or declare them here:
+#
+#   tools:
+#     - type: python
+#       class: my_package.tools.MyTool
+#       namespace: my_tools
+#     - type: mcp
+#       transport: streamable-http
+#       url: http://mcp.example.com/mcp
+#       namespace: external
+#     - type: openapi
+#       url: https://api.example.com/openapi.json
+#       namespace: external_api
+#
+# See the Configuration guide for every field.
+
+mode: denylist
+disabled: []
+tools: []

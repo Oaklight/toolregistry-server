@@ -1,0 +1,24 @@
+services:
+  toolregistry-server:
+    image: oaklight/toolregistry-server:${IMAGE_TAG:-latest}
+    ports:
+      - "${PORT:-8000}:8000"
+    env_file:
+      - .env
+    volumes:
+      # config.yaml, the key store, OAuth client state and managed
+      # environments live here.  The directory must be writable by uid 10001.
+      - ./config:/config
+    # The gateway serves OpenAPI (/openapi), MCP streamable HTTP (/mcp),
+    # legacy SSE (/sse) and the opt-in admin panel (/admin) on one port.
+    # Enable the admin panel by adding:
+    #   --admin --admin-token-file /config/admin-token
+    command:
+      [
+        "toolregistry-server",
+        "gateway",
+        "--config=/config/config.yaml",
+        "--host=0.0.0.0",
+        "--port=8000",
+      ]
+    restart: unless-stopped

@@ -102,3 +102,12 @@ jobs:
             --title "v${{ inputs.version }}" \
             $PRERELEASE_FLAGS \
             --generate-notes
+
+  docker:
+    needs: build-publish
+    uses: ./.github/workflows/docker.yml
+    with:
+      tag: ${{ inputs.version }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

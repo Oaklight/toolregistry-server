@@ -1,0 +1,75 @@
+# ── Secrets & credentials (CRITICAL) ──────────────────
+# Patterns match the path relative to the build context, so the `**/` forms
+# keep a stray credential out of the context wherever it sits.
+**/.env
+**/.env.*
+**/.envrc
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*.jks
+**/credentials*
+**/service-account*
+tokens.txt
+tools.jsonc
+
+# ── Git ───────────────────────────────────────────────
+.git/
+.gitignore
+
+# ── IDE & editor ─────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ── AI coding agents ─────────────────────────────────
+.claude/
+CLAUDE.md
+AGENTS.md
+
+# ── Python artifacts ─────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+.eggs/
+build/
+# NOTE: dist/ is intentionally NOT ignored — local wheels
+# are copied from dist/ during the Docker build.
+sdist/
+wheels/
+.venv/
+venv/
+env/
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.complexipy_cache/
+htmlcov/
+.coverage
+.coverage.*
+.tox/
+.nox/
+
+# ── Documentation (git worktrees) ────────────────────
+docs_en/
+docs_zh/
+docs/
+
+# ── Tests (not needed in production image) ───────────
+tests/
+examples/
+
+# ── CI / misc ────────────────────────────────────────
+.github/
+*.md
+LICENSE
+Makefile
+pyproject.toml
+.pre-commit-config.yaml
+.playwright-mcp/
+uv.lock
+tmp/
