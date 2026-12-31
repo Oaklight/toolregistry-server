@@ -129,6 +129,7 @@ nav:
       - Gateway Admin Panel: guides/gateway-admin.md
       - Local Hub: guides/local-hub.md
       - Connectivity Exposure: guides/connectivity.md
+      - Docker Deployment: guides/docker.md
   - Admin Panel:
       - Overview: admin/index.md
       - Configuration: admin/configuration.md

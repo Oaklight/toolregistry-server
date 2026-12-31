@@ -77,6 +77,22 @@ pip install 'toolregistry-server[regex]'
 
 This installs `regex` (>=2024.4.16). Without it, a `pattern` or `patternProperties` that came from an OpenAPI document is not executed during request validation; with it, every match runs under the per-match timeout and per-request budget (`--regex-timeout`, `--regex-budget`). See the [OpenAPI guide](../guides/openapi.md#spec-supplied-regexes).
 
+## Docker Installation
+
+A pre-built image bundles `toolregistry-server` and the Python runtime:
+
+```bash
+docker run -d -p 8000:8000 \
+  -v toolregistry-config:/config \
+  oaklight/toolregistry-server:latest
+```
+
+Mount `/config` with a `config.yaml` to declare tool sources, or enable
+the admin panel with `--admin --admin-token-file`. The same image is the
+base for `toolregistry-hub`, `bashtool` and other downstream tool servers.
+See [Docker Deployment](../guides/docker.md) for Compose, volumes,
+building from source and extending the image.
+
 ## Development Installation
 
 For contributing or development:
