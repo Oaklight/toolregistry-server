@@ -71,6 +71,21 @@ pip install 'toolregistry-server[regex]'
 
 这会安装 `regex` (>=2024.4.16)。未安装时，OpenAPI 文档提供的 `pattern` 与 `patternProperties` 不会在请求校验中执行；安装后，每次匹配都受单次超时与每请求预算（`--regex-timeout`、`--regex-budget`）约束。参见 [OpenAPI 指南](../guides/openapi.md#来自-spec-的正则)。
 
+## Docker 安装
+
+预构建镜像包含 `toolregistry-server` 与 Python 运行时：
+
+```bash
+docker run -d -p 8000:8000 \
+  -v toolregistry-config:/config \
+  oaklight/toolregistry-server:latest
+```
+
+挂载包含 `config.yaml` 的 `/config` 目录来声明工具源，或用
+`--admin --admin-token-file` 启用管理面板。该镜像也是
+`toolregistry-hub`、`bashtool` 等下游工具服务的基镜像。Compose、卷、
+源码构建与镜像扩展见 [Docker 部署](../guides/docker.md)。
+
 ## 开发安装
 
 用于贡献或开发：
