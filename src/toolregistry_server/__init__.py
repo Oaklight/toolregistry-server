@@ -45,11 +45,13 @@ from .registry_builder import (
     PROFILE_DISABLE_TAGS,
     apply_config,
     apply_profile,
+    apply_registry_config,
     load_config,
     register_mcp_source,
     register_openapi_source,
     register_python_source,
     registry_from_config,
+    unconfigured_tool_hook,
 )
 from .route_table import RouteEntry, RouteTable
 from .session import SessionContext
@@ -88,6 +90,7 @@ __all__ = [
     "SourceStatus",
     "apply_config",
     "apply_profile",
+    "apply_registry_config",
     "create_gateway_app",
     "load_config",
     "load_tokens",
@@ -98,4 +101,5 @@ __all__ = [
     "serve_gateway",
     "serve_mcp",
     "serve_openapi",
+    "unconfigured_tool_hook",
 ]
