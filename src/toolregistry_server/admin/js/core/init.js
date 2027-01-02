@@ -11,10 +11,42 @@ async function checkConnection() {
     }
 }
 
+// Apply the deployment's admin branding (title/subtitle) from
+// ``window.__branding`` injected by the server.  Elements whose text comes
+// from branding lose their data-i18n attribute so a language switch does not
+// replace the operator's choice.
+function applyBranding() {
+    const b = window.__branding;
+    if (!b || typeof b !== 'object') return;
+    function setBrandText(id, value) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.textContent = value;
+        el.removeAttribute('data-i18n');
+    }
+    const title = typeof b.title === 'string' ? b.title.trim() : '';
+    const subtitle = typeof b.subtitle === 'string' ? b.subtitle.trim() : '';
+    if (title) {
+        setBrandText('brandLoginName', title);
+        setBrandText('brandHeaderName', title);
+    }
+    if (subtitle) {
+        setBrandText('brandLoginSubtitle', subtitle);
+        setBrandText('brandHeaderSubtitle', subtitle);
+    }
+    if (title || subtitle) {
+        const name = document.getElementById('brandLoginName');
+        const sub = document.getElementById('brandLoginSubtitle');
+        const parts = [name ? name.textContent : '', sub ? sub.textContent : ''];
+        document.title = parts.filter(Boolean).join(' ');
+    }
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
     initTheme();
     { const el = document.getElementById('langToggle'); if (el) el.textContent = (typeof LANG_LABELS_SHORT !== 'undefined' ? LANG_LABELS_SHORT[currentLang] : currentLang === 'zh' ? '\u4e2d' : 'EN'); const sel = document.getElementById('langSwitcher'); if (sel) sel.value = currentLang; }
     applyI18n();
+    applyBranding();
     // Nothing of the panel is rendered until the server accepts a
     // credential: ``authenticate`` either signs in or leaves the sign-in
     // view up (body[data-auth] keeps the shell hidden either way).

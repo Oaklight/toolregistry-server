@@ -11,7 +11,7 @@ import argparse
 import asyncio
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlparse
 
@@ -293,6 +293,8 @@ class GatewayAdapter(Adapter):
         source_manager: Any = None,
         registry: Any = None,
         admin_allow_private_hosts: bool = False,
+        admin_branding: Mapping[str, Any] | None = None,
+        admin_custom_head: str | None = None,
         connectivity: Any = None,
         environment_lifecycle: Any = None,
     ) -> None:
@@ -362,6 +364,9 @@ class GatewayAdapter(Adapter):
         self._instructions = instructions
         self._admin_token = _resolve_admin_token(admin_token, admin_token_file)
         self._admin_allow_private_hosts = admin_allow_private_hosts
+        self._admin_branding, self._admin_custom_head = self._resolve_admin_branding(
+            config_path, admin_branding, admin_custom_head
+        )
         self._source_manager = source_manager
         self._registry_obj = registry
         self._init_connectivity(connectivity)
@@ -406,6 +411,8 @@ class GatewayAdapter(Adapter):
             route_table=self._route_table,
             operator_tokens=self._tokens,
             environment_lifecycle=self._environment_lifecycle,
+            branding=self._admin_branding,
+            custom_head=self._admin_custom_head,
         )
         from .admin_proxy import create_admin_proxy
         from .native_app import NativeGatewayApp
@@ -473,6 +480,31 @@ class GatewayAdapter(Adapter):
         """Validate the exclusively native backend selector."""
         if self._backend != "httpserver":
             raise ValueError("unsupported gateway backend")
+
+    def _resolve_admin_branding(
+        self,
+        config_path: str | None,
+        admin_branding: Mapping[str, Any] | None,
+        admin_custom_head: str | None,
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """Resolve admin branding and custom head from arguments and config.
+
+        The identity name is the default admin title so every downstream
+        server (bashtool, polyseek, filewright, hub) shows its own name
+        without further wiring.  An explicit ``title`` wins.
+        """
+        from ..admin.branding import load_admin_section, normalize_branding
+
+        if admin_branding is None or admin_custom_head is None:
+            section = load_admin_section(config_path)
+            admin_branding = admin_branding or section.get("branding")
+            admin_custom_head = admin_custom_head or section.get("custom_head")
+        merged = dict(admin_branding) if admin_branding else {}
+        if not merged.get("title"):
+            merged["title"] = self._identity.name
+        if admin_custom_head is not None and not isinstance(admin_custom_head, str):
+            raise ValueError("'admin_custom_head' must be a string")
+        return normalize_branding(merged), admin_custom_head
 
     def _validate_admin(self) -> None:
         """Require an operator token when the admin frontend is enabled.
@@ -1400,6 +1432,8 @@ class GatewayAdapter(Adapter):
             tokens = load_tokens(kwargs.get("tokens_path"))
         stored = load_frontend_settings(kwargs.get("config_path"))
         frontends = resolve_frontends(stored, kwargs)
+        admin_branding = kwargs.get("admin_branding")
+        admin_custom_head = kwargs.get("admin_custom_head")
         if "connectivity" in kwargs:
             connectivity = kwargs.get("connectivity")
         elif kwargs.get("config_path"):
@@ -1448,6 +1482,8 @@ class GatewayAdapter(Adapter):
             source_manager=kwargs.get("source_manager"),
             registry=kwargs.get("registry"),
             admin_allow_private_hosts=kwargs.get("admin_allow_private_hosts", False),
+            admin_branding=admin_branding,
+            admin_custom_head=admin_custom_head,
             connectivity=connectivity,
             environment_lifecycle=kwargs.get("environment_lifecycle"),
         )

@@ -574,6 +574,9 @@ class GatewayAdminHost:
             to the registry's own view.
         operator_tokens: Static gateway bearer tokens to show read-only on
             the Keys page.
+        branding: Admin panel branding mapping (title, subtitle, version,
+            links, attribution), or ``None`` for the built-in console text.
+        custom_head: Raw HTML injected before ``</head>`` in the admin shell.
     """
 
     def __init__(
@@ -589,6 +592,8 @@ class GatewayAdminHost:
         route_table: Any = None,
         operator_tokens: Sequence[str] = (),
         environment_lifecycle: Any = None,
+        branding: Mapping[str, Any] | None = None,
+        custom_head: str | None = None,
     ) -> None:
         self._registry = registry
         self._frontends = frontends
@@ -604,6 +609,8 @@ class GatewayAdminHost:
                 registry, "_environment_lifecycle", None
             )
         self._operator_tokens = tuple(token for token in operator_tokens if token)
+        self._branding = branding
+        self._custom_head = custom_head
         self._server: Any = None
         self._port: int | None = None
         self._lock = threading.RLock()
@@ -665,6 +672,8 @@ class GatewayAdminHost:
             port=0,
             serve_ui=True,
             auth_token=self._admin_token,
+            branding=self._branding,
+            custom_head=self._custom_head,
             extensions=[extension],
             source_hook=hook,
             # A loopback bind normally accepts only loopback Host headers.

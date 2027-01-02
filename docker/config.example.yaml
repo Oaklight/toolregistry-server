@@ -26,3 +26,17 @@
 mode: denylist
 disabled: []
 tools: []
+
+# Admin panel branding (opt-in; see the Admin Panel Configuration guide).
+# admin:
+#   branding:
+#     title: My Tool Server
+#     subtitle: Admin Console
+#     version: 0.1.0
+#     links:
+#       - label: GitHub
+#         url: https://github.com/example/my-tool-server
+#         icon: github
+#     attribution: Powered by ToolRegistry
+#   custom_head: |
+#     <style>.auth-title { letter-spacing: 0; }</style>

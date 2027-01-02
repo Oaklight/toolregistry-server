@@ -23,6 +23,7 @@ from .auth import (
     forwarded_source,
     normalize_address,
 )
+from .branding import render_shell as render_admin_shell
 from .extensions import ADMIN_EXTENSION_API
 from .log_query import (
     LogFilterError,
@@ -485,8 +486,13 @@ def _handle_405(request: Request, exc: HTTPException) -> Response:
 def _handle_root(request: Request) -> Response:
     """Serve UI or API documentation."""
     if _app(request).serve_ui:
+        app = _app(request)
         return Response(
-            body=read_shell(),
+            body=render_admin_shell(
+                read_shell(),
+                branding=app.branding,
+                custom_head=app.custom_head,
+            ),
             status_code=200,
             content_type="text/html; charset=utf-8",
         )
