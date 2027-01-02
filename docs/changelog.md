@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Admin panel branding**: `AdminServer(..., branding={title, subtitle, version, links, attribution}, custom_head=...)`, `GatewayAdapter(..., admin_branding=..., admin_custom_head=...)`, and an `admin.branding` / `admin.custom_head` configuration section customise the login screen, header, browser title and About card. Branding is serialized as `window.__branding` in the served shell (escaping `</`), and the gateway defaults the title to `ServerIdentity.name` so bashtool, polyseek, filewright and toolregistry-hub display their own names.
 - **Docker image**: `oaklight/toolregistry-server` on Docker Hub for `linux/amd64` and `linux/arm64`, built by `.github/workflows/docker.yml` from the release and test-release workflows. The image runs `toolregistry-server gateway` on port 8000 with `/config` as its configuration and state volume (default `/config/config.yaml`, `XDG_STATE_HOME=/config/state`), runs as `appuser` (uid 10001) and keeps `pip` so downstream tool servers (`toolregistry-hub`, `bashtool`, `filewright`, `polyseek`) can inherit from it and install their own package. Adds `docker/Dockerfile`, `docker/compose.yaml`, `docker/compose.dev.yaml`, `.dockerignore`, Makefile `build-docker`/`push-docker`/`clean-docker` targets and a Docker deployment guide.
 
 ## [0.13.0] - 2026-12-27

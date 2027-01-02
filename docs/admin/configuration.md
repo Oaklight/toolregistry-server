@@ -55,6 +55,68 @@ The `enable_admin()` method accepts the following parameters:
     info = registry.enable_admin(allow_private_hosts=True)
     ```
 
+## Branding and Custom Head
+
+`AdminServer` accepts `branding` and `custom_head` to customise the admin
+panel identity without editing the UI. The dictionary follows the same shape
+as the llm-rosetta gateway admin panel:
+
+| Key | Where it appears | Default |
+|-----|------------------|---------|
+| `title` | Login screen, header, browser tab | deployment identity name |
+| `subtitle` | Login screen and header (after the title) | localized "Console" / "Panel" |
+| `version` | About card | none |
+| `links` | About card links | ToolRegistry project links |
+| `attribution` | About card footer line | none |
+
+`links` is a list of `{"label", "url", "icon"}` entries; `icon` is optional and
+one of `github`, `pypi`, `docker`, `docs`.
+
+```python
+from toolregistry_server.admin import AdminServer
+
+server = AdminServer(
+    registry,
+    port=0,
+    branding={
+        "title": "bashtool",
+        "subtitle": "Admin Console",
+        "version": "0.4.0",
+        "links": [
+            {"label": "GitHub", "url": "https://github.com/Oaklight/bashtool", "icon": "github"},
+            {"label": "Docker", "url": "https://hub.docker.com/r/oaklight/bashtool", "icon": "docker"},
+        ],
+        "attribution": "Powered by ToolRegistry",
+    },
+    custom_head="<style>.auth-title { letter-spacing: 0; }</style>",
+)
+```
+
+The branding mapping is serialised as `window.__branding` in the served shell
+(escaping `</` so values cannot break out of the script element) and
+`custom_head` is inserted before `</head>`. Values are validated when the
+server is constructed; an unknown key or wrong type raises `ValueError`.
+
+`GatewayAdapter` / the `gateway` command set the title to `ServerIdentity.name`
+automatically, so downstream deployments (bashtool, polyseek, filewright,
+toolregistry-hub) show their own name without extra wiring. Explicit
+`admin_branding` / `admin_custom_head` arguments override it. The same values
+can be declared in the tool configuration file:
+
+```yaml
+admin:
+  branding:
+    title: bashtool
+    subtitle: Admin Console
+    version: 0.4.0
+    links:
+      - label: GitHub
+        url: https://github.com/Oaklight/bashtool
+        icon: github
+  custom_head: |
+    <style>.auth-title { letter-spacing: 0; }</style>
+```
+
 ## OpenAPI Spec Checks
 
 Preview (`POST /api/sources/preview`) and registration

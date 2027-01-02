@@ -60,6 +60,15 @@ Sources and Tools actions are under the same `/admin/ext/gateway/` prefix.
 Disabling the admin frontend makes the panel root and every extension page
 answer `404` on the next request. No restart is needed.
 
+## Branding
+
+The panel title defaults to `ServerIdentity.name`, so each deployment
+(bashtool, polyseek, filewright, toolregistry-hub) shows its own name on the
+login screen and header. Set `admin.branding` and `admin.custom_head` in the
+configuration file, or pass `admin_branding` / `admin_custom_head` to
+`GatewayAdapter`, to customise the title, subtitle, About links and raw head
+HTML. See [Admin Panel Configuration](../admin/configuration.md#branding-and-custom-head).
+
 ## Keys page
 
 The Keys page manages the scoped inbound keys that the OpenAPI and MCP
