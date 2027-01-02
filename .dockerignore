@@ -61,14 +61,13 @@ docs/
 
 # ── Tests (not needed in production image) ───────────
 tests/
-examples/
 
 # ── CI / misc ────────────────────────────────────────
 .github/
 *.md
+!README.md
 LICENSE
 Makefile
-pyproject.toml
 .pre-commit-config.yaml
 .playwright-mcp/
 uv.lock
