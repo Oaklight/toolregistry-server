@@ -46,6 +46,8 @@ pip install toolregistry-server
 
 # OpenAPI server (vendored httpserver, no extra needed)
 pip install toolregistry-server
+# The compatibility extra installs no additional packages:
+pip install toolregistry-server[openapi]
 
 # Gateway (native zerodep HTTP; base install is sufficient)
 pip install toolregistry-server
