@@ -8,6 +8,7 @@
 
 ### 新增
 
+- **管理面板品牌**：新增 `AdminServer(..., branding={title, subtitle, version, links, attribution}, custom_head=...)`、`GatewayAdapter(..., admin_branding=..., admin_custom_head=...)` 以及配置节 `admin.branding` / `admin.custom_head`，可自定义登录页、头部、浏览器标题与关于卡片。品牌信息以 `window.__branding` 注入返回的 shell（转义 `</`），网关默认将标题设为 `ServerIdentity.name`，使 bashtool、polyseek、filewright、toolregistry-hub 显示各自名称。
 - **Docker 镜像**：Docker Hub 上的 `oaklight/toolregistry-server`，支持 `linux/amd64` 与 `linux/arm64`，由 `.github/workflows/docker.yml` 在发布与测试发布工作流中构建。镜像在端口 8000 运行 `toolregistry-server gateway`，以 `/config` 作为配置与状态卷（默认 `/config/config.yaml`、`XDG_STATE_HOME=/config/state`），以 `appuser`（uid 10001）运行并保留 `pip`，下游工具服务（`toolregistry-hub`、`bashtool`、`filewright`、`polyseek`）可继承该镜像并安装自己的包。新增 `docker/Dockerfile`、`docker/compose.yaml`、`docker/compose.dev.yaml`、`.dockerignore`、Makefile 的 `build-docker`/`push-docker`/`clean-docker` 目标以及 Docker 部署指南。
 
 ## [0.13.0] - 2026-12-27

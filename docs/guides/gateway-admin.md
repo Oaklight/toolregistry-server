@@ -333,3 +333,11 @@ Frontends 页面列出每个网关前端 —— `openapi`、`mcp`、`sse` 与 `a
   与 `--keys-db`。
 - [认证指南](authentication.md) — 静态令牌与限定作用域的 API 密钥，包括 Keys
   页面写入的 `ScopeSpec` 形式。
+
+## 品牌
+
+管理面板标题默认使用 `ServerIdentity.name`，因此各部署（bashtool、polyseek、
+filewright、toolregistry-hub）在登录页和头部会显示自己的名称。可在配置文件中
+设置 `admin.branding` 与 `admin.custom_head`，或向 `GatewayAdapter` 传入
+`admin_branding` / `admin_custom_head` 自定义标题、副标题、关于链接和原始
+head HTML。详见[管理面板配置](../admin/configuration.md#品牌与自定义-head)。

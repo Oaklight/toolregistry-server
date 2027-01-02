@@ -55,6 +55,65 @@
     info = registry.enable_admin(allow_private_hosts=True)
     ```
 
+## 品牌与自定义 head
+
+`AdminServer` 接受 `branding` 与 `custom_head`，无需修改 UI 即可自定义管理面板
+的展示身份。字典结构与 llm-rosetta 网关管理面板一致：
+
+| 键 | 显示位置 | 默认值 |
+|----|----------|--------|
+| `title` | 登录页、头部、浏览器标签页 | 部署的 identity 名称 |
+| `subtitle` | 登录页与头部（标题之后） | 本地化的“控制台”/“面板” |
+| `version` | 关于卡片 | 无 |
+| `links` | 关于卡片链接 | ToolRegistry 项目链接 |
+| `attribution` | 关于卡片页脚 | 无 |
+
+`links` 是 `{"label", "url", "icon"}` 条目列表；`icon` 可选，取值
+`github`、`pypi`、`docker`、`docs`。
+
+```python
+from toolregistry_server.admin import AdminServer
+
+server = AdminServer(
+    registry,
+    port=0,
+    branding={
+        "title": "bashtool",
+        "subtitle": "Admin Console",
+        "version": "0.4.0",
+        "links": [
+            {"label": "GitHub", "url": "https://github.com/Oaklight/bashtool", "icon": "github"},
+            {"label": "Docker", "url": "https://hub.docker.com/r/oaklight/bashtool", "icon": "docker"},
+        ],
+        "attribution": "Powered by ToolRegistry",
+    },
+    custom_head="<style>.auth-title { letter-spacing: 0; }</style>",
+)
+```
+
+`branding` 映射会以 `window.__branding` 序列化进返回的 shell（转义 `</`，
+避免值提前结束脚本元素），`custom_head` 插入到 `</head>` 之前。构造服务器
+时会校验这些值；未知键或类型错误会抛出 `ValueError`。
+
+`GatewayAdapter` / `gateway` 命令会自动将标题设为 `ServerIdentity.name`，因此
+下游部署（bashtool、polyseek、filewright、toolregistry-hub）无需额外接线即可
+显示各自名称；显式传入 `admin_branding` / `admin_custom_head` 可覆盖。相同配置
+也可写在工具配置文件中：
+
+```yaml
+admin:
+  branding:
+    title: bashtool
+    subtitle: Admin Console
+    version: 0.4.0
+    links:
+      - label: GitHub
+        url: https://github.com/Oaklight/bashtool
+        icon: github
+  custom_head: |
+    <style>.auth-title { letter-spacing: 0; }</style>
+```
+
 ## OpenAPI 规范检查
 
 预览（`POST /api/sources/preview`）与注册（`POST /api/sources/register`）在列出
