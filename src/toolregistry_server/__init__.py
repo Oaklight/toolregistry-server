@@ -24,7 +24,7 @@ Example:
     ```
 """
 
-__version__ = "0.13.0"
+__version__ = "0.14.0"
 
 from .app import App, serve_gateway, serve_mcp, serve_openapi
 from .auth import load_tokens
