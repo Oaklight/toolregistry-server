@@ -137,7 +137,7 @@ class App:
         Returns:
             A configured ``ToolRegistry`` instance.
         """
-        from .registry_builder import apply_profile, load_config
+        from .registry_builder import apply_profile, apply_registry_config, load_config
         from .source_manager import SourceManager
 
         registry: ToolRegistry | None = kwargs.get("registry")
@@ -154,7 +154,10 @@ class App:
             from .oauth.upstream.provider import OAuthClientProvider, OAuthStoreError
 
             config = load_config(config_path)
-            registry = _ToolRegistry()
+            registry = _ToolRegistry(
+                think_augment=bool(getattr(config, "think_augment", False)),
+            )
+            apply_registry_config(registry, config)
             declarations = load_oauth_clients(config_path, config)
             # Always build the provider, even with no declarations: the
             # reconciliation below is how a whole ``oauth.clients`` section

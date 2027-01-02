@@ -574,6 +574,8 @@ def apply_config(
     if oauth_provider is None:
         _refuse_unresolved_oauth_clients(config)
 
+    apply_registry_config(registry, config)
+
     loaded_count = 0
     skipped_count = 0
 
@@ -643,6 +645,99 @@ def _refuse_unresolved_oauth_clients(config: "ToolConfig") -> None:
         )
 
 
+# ---------------------------------------------------------------------------
+# Generic registry policy
+# ---------------------------------------------------------------------------
+
+
+def _provider_instance(tool: object) -> object | None:
+    """Return the bound receiver behind a registered tool, if any.
+
+    Core wraps native callables in a ``_FunctionToolWrapper`` whose ``.fn`` is
+    the original function or bound method; a pre-built ``Tool`` may also carry
+    a callable directly.  Checking each shape keeps the hook working across
+    core versions.
+    """
+    callable_ = getattr(tool, "callable", None)
+    for candidate in (
+        getattr(tool, "fn", None),
+        getattr(callable_, "fn", None),
+        callable_,
+    ):
+        if candidate is None:
+            continue
+        instance = getattr(candidate, "__self__", None)
+        if instance is not None:
+            return instance
+    return None
+
+
+def unconfigured_tool_hook(
+    name: str, tool: object, registry: "ToolRegistry"
+) -> str | None:
+    """Post-registration hook: disable a tool whose provider is unconfigured.
+
+    A tool class opts in by implementing ``_is_configured() -> bool`` on its
+    instances (structural duck typing; no base class is required).  When the
+    method returns false, the tool is auto-disabled with an empty reason
+    ``"Not configured"`` or ``"Missing env: A, B"`` when the instance also
+    declares ``_required_envs``.  Tools without the method are left alone.
+
+    Args:
+        name: The tool name just registered.
+        tool: The registered ``Tool`` object.
+        registry: The registry the tool was added to.
+
+    Returns:
+        A disable reason string when the provider reports itself
+        unconfigured, otherwise ``None``.
+    """
+    instance = _provider_instance(tool)
+    if instance is None:
+        return None
+    checker = getattr(instance, "_is_configured", None)
+    if not callable(checker):
+        return None
+    if checker():
+        return None
+    required_envs = getattr(instance, "_required_envs", None) or ()
+    if isinstance(required_envs, str):
+        required_envs = (required_envs,)
+    env_names = [str(env) for env in required_envs]
+    return f"Missing env: {', '.join(env_names)}" if env_names else "Not configured"
+
+
+def _ensure_unconfigured_hook(registry: "ToolRegistry") -> None:
+    """Install :func:`unconfigured_tool_hook` once on *registry*."""
+    hooks = getattr(registry, "_post_register_hooks", ())
+    if unconfigured_tool_hook not in hooks:
+        registry.add_post_register_hook(unconfigured_tool_hook)
+
+
+def apply_registry_config(registry: "ToolRegistry", config: "ToolConfig") -> None:
+    """Apply registry-level settings from *config* to *registry*.
+
+    Reads the optional ``think_augment`` and ``tool_discovery`` fields with
+    ``getattr`` so the server keeps working against a released core whose
+    ``ToolConfig`` predates them.  ``tool_discovery`` is tri-state: ``True``
+    pins discovery on, ``False`` pins it off, and ``None`` leaves the registry
+    default mode unchanged.  The generic unconfigured-provider hook is also
+    installed here, once.
+
+    Args:
+        registry: The registry to configure.
+        config: Parsed ``ToolConfig``.
+    """
+    if getattr(config, "think_augment", False):
+        registry.enable_think_augment()
+    else:
+        registry.disable_think_augment()
+    discovery = getattr(config, "tool_discovery", None)
+    if discovery is not None:
+        registry.set_tool_discovery_mode("on" if discovery else "off")
+    _ensure_unconfigured_hook(registry)
+
+
 def _register_one(
     registry: "ToolRegistry",
     source: "ToolSource",
@@ -702,8 +797,11 @@ def registry_from_config(
     """
     from toolregistry import ToolRegistry
 
-    registry = ToolRegistry()
+    registry = ToolRegistry(
+        think_augment=bool(getattr(config, "think_augment", False)),
+    )
 
+    _ensure_unconfigured_hook(registry)
     if post_register_hooks:
         for hook in post_register_hooks:
             registry.add_post_register_hook(hook)
