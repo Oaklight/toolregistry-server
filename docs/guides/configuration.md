@@ -245,6 +245,40 @@ tools:
     enabled: false  # 等 API 密钥配置好再启用
 ```
 
+## 注册表级设置
+
+两个顶层字段用于配置服务器依据配置文件构建的注册表，而不是单个工具：
+
+```yaml
+think_augment: true    # 在工具 schema 中暴露 toolcall_reason
+tool_discovery: true   # 启用工具发现并将模式固定为 "on"
+```
+
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `think_augment` | bool | `false` | 为注册表启用思维增强工具调用（`ToolRegistry(think_augment=...)`） |
+| `tool_discovery` | bool 或 null | 未设置 | `true` 启用工具发现并将模式固定为 `on`；`false` 禁用并固定为 `off`；未设置则保持注册表默认模式不变 |
+
+服务器在两条启动路径上应用这些设置：`App.prepare_registry`（基于 `SourceManager` 的 CLI/服务器路径）与 `registry_from_config`。嵌入方可以直接调用 `apply_registry_config(registry, config)`。这些字段要求 `toolregistry` 的 `ToolConfig` 已包含对应字段；在旧版 core 上会被忽略。
+
+## 未配置工具自动禁用
+
+如果 Python 类工具的提供方实例报告自己尚未配置，该工具会在注册后自动禁用。服务器在为自身构建的注册表上安装通用的 `unconfigured_tool_hook` 注册后钩子。提供方通过结构化鸭子类型接入，无需继承基类：
+
+```python
+class SearchTool:
+    _required_envs = ["SEARCH_API_KEY"]   # 可选，用于禁用原因文本
+
+    def _is_configured(self) -> bool:
+        return bool(os.environ.get("SEARCH_API_KEY"))
+
+    def search(self, query: str) -> str:
+        """搜索网页。"""
+        ...
+```
+
+如果某个实例的 `_is_configured()` 返回 false，它注册的每个方法都会被禁用，原因是 `Missing env: SEARCH_API_KEY`（`_required_envs` 中的名称，用逗号分隔），未声明环境变量名称时为 `Not configured`。没有 `_is_configured()` 的工具保持启用。该钩子在启动时以及运行时来源变更新增工具时都会生效。`unconfigured_tool_hook` 也从 `toolregistry_server` 导出，供自行构建注册表的调用方使用。
+
 ## 按路由的参数覆盖
 
 `tool_parameters` 用于替换某条路由对外发布并据以校验的参数 schema，不修改已注册的工具本身。它是顶层块，按精确的已注册工具名索引，与 `tool_metadata` 的键相同：
