@@ -8,11 +8,17 @@
 
 ### 新增
 
+- **管理面板响应压缩与缓存**：客户端支持时，返回的 UI shell、CSS/JS 静态资源及可压缩的 JSON API 响应使用 gzip 编码；静态资源与 shell 带强 ETag，对 `If-None-Match` 返回 304 Not Modified；资源内容按文件 mtime 与大小缓存在内存中，不再每次请求读盘。
+
 - **从配置文件读取注册表级设置**：服务器构建注册表时会应用 `toolregistry` core `ToolConfig` 的 `think_augment` 与 `tool_discovery` 字段，覆盖 `App.prepare_registry` 与 `registry_from_config` 两条路径。`think_augment: true` 启用思维增强调用；`tool_discovery: true` 启用工具发现并固定为开启，`false` 固定为关闭，未设置则保持注册表默认模式不变。字段通过 `getattr` 读取，因此旧版 core 仍可工作。新增的 `apply_registry_config(registry, config)` 向嵌入方暴露同一操作。
 - **未配置工具自动禁用**：新增通用注册后钩子 `unconfigured_tool_hook`，当 Python 类工具的提供方实例实现 `_is_configured()` 且返回 false 时自动禁用该工具；声明了 `_required_envs` 时原因文本为 `Missing env: ...`，否则为 `Not configured`。`App.prepare_registry` 与 `registry_from_config` 构建的注册表会自动安装该钩子，覆盖启动来源与之后的运行时新增工具，可替代 Hub 的 `configurable_hook` 等提供方专用钩子。详见[配置](guides/configuration.md)。
 
 - **管理面板品牌**：新增 `AdminServer(..., branding={title, subtitle, version, links, attribution}, custom_head=...)`、`GatewayAdapter(..., admin_branding=..., admin_custom_head=...)` 以及配置节 `admin.branding` / `admin.custom_head`，可自定义登录页、头部、浏览器标题与关于卡片。品牌信息以 `window.__branding` 注入返回的 shell（转义 `</`），网关默认将标题设为 `ServerIdentity.name`，使 bashtool、polyseek、filewright、toolregistry-hub 显示各自名称。
 - **Docker 镜像**：Docker Hub 上的 `oaklight/toolregistry-server`，支持 `linux/amd64` 与 `linux/arm64`，由 `.github/workflows/docker.yml` 在发布与测试发布工作流中构建。镜像在端口 8000 运行 `toolregistry-server gateway`，以 `/config` 作为配置与状态卷（默认 `/config/config.yaml`、`XDG_STATE_HOME=/config/state`），以 `appuser`（uid 10001）运行并保留 `pip`，下游工具服务（`toolregistry-hub`、`bashtool`、`filewright`、`polyseek`）可继承该镜像并安装自己的包。新增 `docker/Dockerfile`、`docker/compose.yaml`、`docker/compose.dev.yaml`、`.dockerignore`、Makefile 的 `build-docker`/`push-docker`/`clean-docker` 目标以及 Docker 部署指南。
+
+### 变更
+
+- **管理面板前端效率**：工具视图只请求一次工具列表、覆盖记录和 `/api/info`（共享进行中的请求并缓存 info），统计卡片复用工具数据，搜索过滤按动画帧合并，隐藏标签页不再执行 30 秒连接轮询。
 
 ## [0.13.0] - 2026-12-27
 
