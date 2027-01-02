@@ -13,8 +13,8 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from importlib.resources import files
-from importlib.resources.abc import Traversable
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 _ADMIN_PACKAGE = files("toolregistry_server.admin")
 
@@ -60,7 +60,7 @@ def _cache_store(key: str, mtime_ns: int, size: int, data: bytes) -> str:
     return etag
 
 
-def _cached_traversable(resource: Traversable) -> tuple[bytes, str] | None:
+def _cached_traversable(resource: Any) -> tuple[bytes, str] | None:
     """Read a package resource as bytes with an mtime/size-keyed cache."""
     key = str(resource)
     try:
