@@ -579,10 +579,12 @@ class GatewayAdminExtension:
 
     def _require(self, collaborator: Any, label: str) -> Any:
         if collaborator is None:
-            raise _Unavailable(
-                f"the gateway extension has no {label}; "
-                "start the server in gateway mode with this page wired"
+            hint = (
+                "start the gateway with --keys-db PATH to manage keys"
+                if label == "key store"
+                else "start the server in gateway mode with this page wired"
             )
+            raise _Unavailable(f"the gateway extension has no {label}; {hint}")
         return collaborator
 
     # ---- keys ------------------------------------------------------------
@@ -604,7 +606,7 @@ class GatewayAdminExtension:
         if self._key_store is None and not self._operator_tokens:
             raise _Unavailable(
                 "the gateway extension has no key store; "
-                "start the server in gateway mode with this page wired"
+                "start the gateway with --keys-db PATH to manage keys"
             )
         keys: list[dict[str, Any]] = []
         if self._key_store is not None:
