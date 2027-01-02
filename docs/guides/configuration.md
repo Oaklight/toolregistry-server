@@ -251,6 +251,54 @@ tools:
     enabled: false  # skip until API key is configured
 ```
 
+## Registry Settings
+
+Two top-level fields configure the registry the server builds from the config
+file rather than an individual tool:
+
+```yaml
+think_augment: true    # expose toolcall_reason in tool schemas
+tool_discovery: true   # enable discovery and pin its mode to "on"
+```
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `think_augment` | bool | `false` | Enable thought-augmented tool calling for the registry (`ToolRegistry(think_augment=...)`) |
+| `tool_discovery` | bool or null | unset | `true` enables tool discovery and pins its mode to `on`; `false` disables it and pins its mode to `off`; unset leaves the registry default mode unchanged |
+
+The server applies these settings on both startup paths: `App.prepare_registry`
+(the CLI/server path built on `SourceManager`) and `registry_from_config`.
+`apply_registry_config(registry, config)` exposes the same operation for
+embedders. The fields require a `toolregistry` release that models them in
+`ToolConfig`; against an older core they are ignored.
+
+## Unconfigured Tools
+
+A Python-class tool whose provider reports itself unconfigured is disabled
+automatically after registration. The server installs the generic
+`unconfigured_tool_hook` post-register hook on registries it builds. A
+provider opts in structurally — no base class is required:
+
+```python
+class SearchTool:
+    _required_envs = ["SEARCH_API_KEY"]   # optional, for the reason text
+
+    def _is_configured(self) -> bool:
+        return bool(os.environ.get("SEARCH_API_KEY"))
+
+    def search(self, query: str) -> str:
+        """Search the web."""
+        ...
+```
+
+Each registered method of an instance whose `_is_configured()` returns false is
+disabled with reason `Missing env: SEARCH_API_KEY` (the names from
+`_required_envs`, comma-separated), or `Not configured` when the provider
+declares no required environment names. Tools without `_is_configured()` are
+left enabled. The hook runs on startup and for tools added later through runtime
+source changes. `unconfigured_tool_hook` is exported from
+`toolregistry_server` for callers that build a registry themselves.
+
 ## Route Parameter Overrides
 
 `tool_parameters` replaces the parameter schema a route publishes and
