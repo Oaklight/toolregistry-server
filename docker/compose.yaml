@@ -13,6 +13,8 @@ services:
     # legacy SSE (/sse) and the opt-in admin panel (/admin) on one port.
     # Enable the admin panel by adding:
     #   --admin --admin-token-file /config/admin-token
+    # The Gateway Keys tab also needs a key store:
+    #   --keys-db=/config/keys.db
     command:
       [
         "toolregistry-server",
