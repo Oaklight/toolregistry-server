@@ -2,6 +2,7 @@
 const I18N = {
   en: {
     'app.title':'ToolRegistry Admin Panel',
+    'app.subtitle':'Admin Panel',
     'error.unauthorized':'Unauthorized', 'error.requestFailed':'Request failed', 'error.connectionFailed':'Connection failed',
     'status.connected':'Connected', 'status.disconnected':'Disconnected',
     'tab.tools':'Tools', 'tab.sources':'Sources', 'tab.environments':'Environments', 'tab.logs':'Logs',
@@ -281,6 +282,7 @@ const I18N = {
   },
   zh: {
     'app.title':'ToolRegistry \u7ba1\u7406\u9762\u677f',
+    'app.subtitle':'\u7ba1\u7406\u9762\u677f',
     'error.unauthorized':'\u672a\u6388\u6743', 'error.requestFailed':'\u8bf7\u6c42\u5931\u8d25', 'error.connectionFailed':'\u8fde\u63a5\u5931\u8d25',
     'status.connected':'\u5df2\u8fde\u63a5', 'status.disconnected':'\u5df2\u65ad\u5f00',
     'tab.tools':'\u5de5\u5177', 'tab.sources':'\u6765\u6e90', 'tab.environments':'\u73af\u5883', 'tab.logs':'\u65e5\u5fd7',
@@ -585,6 +587,7 @@ function setLang(lang) {
     const ls = document.getElementById('langSwitcher');
     if (ls) ls.value = lang;
     applyI18n();
+    if (typeof applyBranding === 'function') applyBranding();
     // Extension titles come from each manifest, not the shared map above.
     if (typeof AdminExtensions !== 'undefined') AdminExtensions.applyLanguage();
     // The sign-in view may be up and carries its own language control; it

@@ -11,10 +11,10 @@ import socket
 import ssl
 import threading
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .._vendor.httpserver import App
 from .auth import (
@@ -24,6 +24,7 @@ from .auth import (
     TokenAuth,
     parse_trusted_proxies,
 )
+from .branding import normalize_branding
 from .metrics import RequestMetrics
 
 if TYPE_CHECKING:
@@ -139,6 +140,8 @@ class AdminApp(App):
     allowed_hosts: tuple[str, ...] = ()
     secure_cookies: bool = False
     allow_private_hosts: bool = False
+    branding: dict[str, Any] | None = None
+    custom_head: str | None = None
     #: Extensions mounted on this app, in declaration order.
     extensions: tuple["MountedExtension", ...] = ()
     #: Extension name → resolved asset directory, read by ``read_asset``.
@@ -197,6 +200,8 @@ class AdminServer:
         source_hook: "SourcePersistenceHook | None" = None,
         trusted_proxies: Sequence[str] = (),
         environment_lifecycle: "EnvironmentLifecycle | None" = None,
+        branding: Mapping[str, Any] | None = None,
+        custom_head: str | None = None,
     ) -> None:
         """Initialize admin server.
 
@@ -257,6 +262,13 @@ class AdminServer:
                 key by prepending entries.  Empty (the default) keeps the
                 peer address as the key, which is what a directly connected
                 client sees.  Entries are validated at construction.
+            branding: Optional mapping customising the admin panel identity.
+                Supported keys are ``title``, ``subtitle``, ``version``,
+                ``links`` and ``attribution``.  Serialized as
+                ``window.__branding`` in the served shell; without it the
+                default ToolRegistry console text is unchanged.
+            custom_head: Optional raw HTML injected before ``</head>`` in
+                the admin shell for deeper UI changes.
 
         Raises:
             ValueError: If *trusted_proxies* contains an entry that is not
@@ -278,6 +290,10 @@ class AdminServer:
                 environment_lifecycle = getattr(registry, "environment_lifecycle", None)
         self._environment_lifecycle = environment_lifecycle
         self._trusted_proxies = parse_trusted_proxies(trusted_proxies)
+        self._branding = normalize_branding(branding)
+        if custom_head is not None and not isinstance(custom_head, str):
+            raise ValueError("'custom_head' must be a string")
+        self._custom_head = custom_head
         # By default a loopback-bound panel answers only to loopback names;
         # a wildcard bind has no predictable name and relies on token auth.
         if allowed_hosts is None:
@@ -340,6 +356,16 @@ class AdminServer:
     def auth(self) -> TokenAuth | None:
         """Get the authentication handler."""
         return self._auth
+
+    @property
+    def branding(self) -> dict[str, Any] | None:
+        """Get the normalized admin panel branding mapping, if any."""
+        return self._branding
+
+    @property
+    def custom_head(self) -> str | None:
+        """Get the configured custom head HTML, if any."""
+        return self._custom_head
 
     @property
     def ssl_context(self) -> ssl.SSLContext | None:
@@ -405,6 +431,8 @@ class AdminServer:
         self._app.source_hook = self._source_hook
         self._app.environment_lifecycle = self._environment_lifecycle
         self._app.trusted_proxies = self._trusted_proxies
+        self._app.branding = self._branding
+        self._app.custom_head = self._custom_head
 
         # Validate extensions and register their routes before the listener
         # starts: a contract violation must fail start(), not a request.

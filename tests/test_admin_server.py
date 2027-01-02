@@ -464,7 +464,8 @@ class TestAdminServerAPI:
         with urllib.request.urlopen(req, timeout=5) as response:
             content = response.read().decode()
             assert "<!DOCTYPE html>" in content
-            assert "ToolRegistry Admin Panel" in content
+            assert 'id="brandHeaderTitle"' in content
+            assert "Admin Panel" in content
 
     def test_not_found(self, server_with_tools) -> None:
         """Test 404 for unknown paths."""
@@ -654,7 +655,9 @@ class TestAdminServerAuth:
             req = urllib.request.Request(f"{info.url}/")
             with urllib.request.urlopen(req, timeout=5) as response:
                 assert response.status == 200
-                assert "ToolRegistry Admin Panel" in response.read().decode()
+                body = response.read().decode()
+                assert 'id="brandHeaderTitle"' in body
+                assert "Admin Panel" in body
 
             req = urllib.request.Request(f"{info.url}/api/tools")
             try:

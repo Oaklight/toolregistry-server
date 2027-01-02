@@ -2094,6 +2094,12 @@ button.source-tool-chip:hover {
     text-decoration: none;
 }
 
+.about-attribution {
+    margin-top: 10px;
+    font-size: var(--text-micro);
+    color: var(--text-secondary);
+}
+
 .link-icon {
     width: 14px;
     height: 14px;
