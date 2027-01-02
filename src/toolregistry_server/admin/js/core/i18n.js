@@ -623,7 +623,7 @@ function applyI18n(root = document) {
     if (root !== document) return;
     if (document.body.dataset.auth !== 'ok') return;
     const activeTab = document.querySelector('.console-item.active')?.dataset.tab;
-    if (activeTab === 'tools') { refreshTools(); refreshStats(); }
+    if (activeTab === 'tools') { refreshToolsView(); }
     else if (activeTab === 'sources') { refreshSources(); }
     else if (activeTab === 'environments') { refreshEnvironments(); }
     else if (activeTab === 'skills') { refreshSkills(); }

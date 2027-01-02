@@ -127,7 +127,7 @@ async function refreshSettings() {
     // registry settings because both describe the running registry.
     refreshDiscoveryCard();
     try {
-        const info = await api.getInfo();
+        const info = await (typeof getAdminInfo === 'function' ? getAdminInfo() : api.getInfo());
         renderRegistrySettings(info);
         renderAbout(info);
     } catch (e) {

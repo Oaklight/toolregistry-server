@@ -38,7 +38,7 @@ function refreshRegisterPanel() {
     if (!body || !body.querySelector('.register-form')) {
         renderRegisterForm();
     }
-    api.getInfo().then((info) => {
+    (typeof getAdminInfo === 'function' ? getAdminInfo() : api.getInfo()).then((info) => {
         _serverPolicy = info;
         updatePrivateHostsHint();
     }).catch(() => {});

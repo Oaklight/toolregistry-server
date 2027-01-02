@@ -5,12 +5,14 @@ the zerodep httpserver, implementing REST API endpoints for tool
 management and monitoring.
 """
 
+import hashlib
 import json
 import logging
 import math
 import os
 import threading
 import urllib.parse
+import zlib
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
@@ -34,7 +36,7 @@ from .log_query import (
 )
 from .server import _host_name
 from .source_hook import SourceChange
-from .static import read_asset, read_shell
+from .static import read_asset_entry, read_shell
 
 if TYPE_CHECKING:
     from toolregistry import ToolRegistry
@@ -71,6 +73,123 @@ _SECURITY_HEADERS = {
 
 #: Methods that change server state, and therefore must be JSON and same-origin.
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+#: Bodies smaller than this are sent identity: gzip framing costs more than it
+#: saves for a few hundred bytes.
+_GZIP_MIN_SIZE = 1024
+
+#: Media types that compress well and carry no secrets in compressed form.
+_COMPRESSIBLE_TYPES = frozenset(
+    {
+        "application/json",
+        "application/javascript",
+        "text/css",
+        "text/html",
+        "text/plain",
+        "application/xml",
+        "text/xml",
+        "image/svg+xml",
+    }
+)
+
+#: Compressed static asset bodies keyed by ETag.  Assets change rarely and a
+#: process serves the same bundle to every browser, so compressing once keeps
+#: per-request CPU near zero.
+_GZIP_CACHE: dict[str, bytes] = {}
+_GZIP_CACHE_LIMIT = 128
+
+
+def _gzip_bytes(data: bytes, cache_key: str | None = None) -> bytes:
+    """Compress *data* as gzip, optionally caching the result by *cache_key*."""
+    if cache_key is not None:
+        cached = _GZIP_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+    compressor = zlib.compressobj(6, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+    compressed = compressor.compress(data) + compressor.flush()
+    if cache_key is not None:
+        if len(_GZIP_CACHE) >= _GZIP_CACHE_LIMIT:
+            _GZIP_CACHE.clear()
+        _GZIP_CACHE[cache_key] = compressed
+    return compressed
+
+
+def _accepts_gzip(request: Request) -> bool:
+    """Return whether the client accepts gzip (q=0 disables it)."""
+    header = request.headers.get("accept-encoding")
+    if not header:
+        return False
+    for part in header.split(","):
+        token, _, params = part.strip().partition(";")
+        if token.strip().lower() != "gzip":
+            continue
+        quality = 1.0
+        for param in params.split(";"):
+            name, _, value = param.partition("=")
+            if name.strip().lower() == "q":
+                try:
+                    quality = float(value.strip())
+                except ValueError:
+                    quality = 0.0
+        if quality > 0:
+            return True
+    return False
+
+
+def _append_vary(headers: dict[str, str], token: str) -> None:
+    """Add *token* to the response's Vary header without dropping existing values."""
+    existing = headers.get("Vary")
+    if not existing:
+        headers["Vary"] = token
+        return
+    values = [part.strip() for part in existing.split(",") if part.strip()]
+    if token not in values:
+        values.append(token)
+    headers["Vary"] = ", ".join(values)
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    """Return whether an If-None-Match header matches *etag* (weak compare)."""
+    if not if_none_match:
+        return False
+    target = etag[2:] if etag.startswith("W/") else etag
+    for candidate in if_none_match.split(","):
+        value = candidate.strip()
+        if value == "*":
+            return True
+        if value.startswith("W/"):
+            value = value[2:]
+        if value == target:
+            return True
+    return False
+
+
+def _encode_response_body(
+    request: Request,
+    body: bytes,
+    content_type: str,
+    etag: str | None = None,
+) -> tuple[bytes, dict[str, str]]:
+    """Return the response body and cache/compression headers for *body*.
+
+    A matching ``If-None-Match`` is answered by the caller with 304; this
+    helper only builds headers and the (possibly compressed) body.
+    """
+    headers: dict[str, str] = {}
+    _append_vary(headers, "Accept-Encoding")
+    if etag is not None:
+        headers["ETag"] = etag
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    if (
+        media_type in _COMPRESSIBLE_TYPES
+        and len(body) >= _GZIP_MIN_SIZE
+        and _accepts_gzip(request)
+    ):
+        cache_key = f"{etag}:gzip" if etag is not None else None
+        headers["Content-Encoding"] = "gzip"
+        return _gzip_bytes(body, cache_key), headers
+    return body, headers
+
 
 #: The only media type a state-changing request may use.
 _JSON_MEDIA_TYPE = "application/json"
@@ -190,7 +309,7 @@ def _add_cors(request: Request, response: Response) -> Response:
     response.headers.update(_SECURITY_HEADERS)
     # Set on every response, not only when an origin is echoed: a cache that
     # normalises or strips Vary must never mix the two shapes.
-    response.headers.setdefault("Vary", "Origin")
+    _append_vary(response.headers, "Origin")
     origin = _same_origin(request)
     if origin is not None:
         response.headers["Access-Control-Allow-Origin"] = origin
@@ -470,6 +589,32 @@ def _after_cors(request: Request, response: Response) -> None:
     _add_cors(request, response)
 
 
+def _compress_response(request: Request, response: Response) -> None:
+    """Gzip compressible response bodies when the client accepts gzip.
+
+    Static assets are compressed (and cached) in their handlers; this hook
+    covers JSON API responses, which can grow large with many tools.  It
+    mutates the response in place so Content-Length is computed at write time.
+    """
+    body = getattr(response, "body", None)
+    if not isinstance(body, (bytes, bytearray)) or len(body) < _GZIP_MIN_SIZE:
+        return
+    if response.status_code in (204, 304):
+        return
+    headers = response.headers
+    if "Content-Encoding" in headers:
+        return
+    content_type = headers.get("Content-Type", "")
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    if media_type not in _COMPRESSIBLE_TYPES:
+        return
+    _append_vary(headers, "Accept-Encoding")
+    if not _accepts_gzip(request):
+        return
+    response.body = _gzip_bytes(bytes(body))
+    headers["Content-Encoding"] = "gzip"
+
+
 def _handle_404(request: Request, exc: HTTPException) -> Response:
     """Handle 404 errors; the after-request hook adds the headers."""
     return _error_response(404, "Not Found", f"Path not found: {request.path}")
@@ -487,14 +632,25 @@ def _handle_root(request: Request) -> Response:
     """Serve UI or API documentation."""
     if _app(request).serve_ui:
         app = _app(request)
+        shell = render_admin_shell(
+            read_shell(),
+            branding=app.branding,
+            custom_head=app.custom_head,
+        ).encode("utf-8")
+        etag = '"' + hashlib.sha256(shell).hexdigest()[:32] + '"'
+        headers: dict[str, str] = {"Cache-Control": "no-cache"}
+        if _etag_matches(request.headers.get("if-none-match"), etag):
+            headers["ETag"] = etag
+            _append_vary(headers, "Accept-Encoding")
+            return Response(body=b"", status_code=304, headers=headers)
+        content_type = "text/html; charset=utf-8"
+        body, extra = _encode_response_body(request, shell, content_type, etag)
+        headers.update(extra)
         return Response(
-            body=render_admin_shell(
-                read_shell(),
-                branding=app.branding,
-                custom_head=app.custom_head,
-            ),
+            body=body,
             status_code=200,
-            content_type="text/html; charset=utf-8",
+            content_type=content_type,
+            headers=headers,
         )
     return _json_response(
         {
@@ -530,15 +686,21 @@ def _serve_asset(request: Request, name: str) -> Response:
     app = _app(request)
     if not app.serve_ui:
         raise HTTPException(404, "Not Found")
-    asset = read_asset(name, app.extension_assets)
+    asset = read_asset_entry(name, app.extension_assets)
     if asset is None:
         raise HTTPException(404, "Not Found")
-    body, content_type = asset
+    raw, content_type, etag = asset
+    headers: dict[str, str] = {"Cache-Control": "no-cache", "ETag": etag}
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        _append_vary(headers, "Accept-Encoding")
+        return Response(body=b"", status_code=304, headers=headers)
+    body, extra = _encode_response_body(request, raw, content_type, etag)
+    headers.update(extra)
     return Response(
         body=body,
         status_code=200,
         content_type=content_type,
-        headers={"Cache-Control": "no-cache"},
+        headers=headers,
     )
 
 
@@ -2102,6 +2264,7 @@ def setup_routes(app: "AdminApp") -> None:
     # These two therefore need no per-error-path duplication.
     app.after_request(_set_session_cookie)
     app.after_request(_after_cors)
+    app.after_request(_compress_response)
     app.errorhandler(404)(_handle_404)
     app.errorhandler(405)(_handle_405)
 
