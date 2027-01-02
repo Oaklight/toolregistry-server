@@ -1,27 +1,38 @@
 // ============== Tools ==============
 let _overrideNames = new Set();
 
+// One tools refresh at a time: the initial load and tab switches ask for the
+// list from several callers, and a second concurrent request would download
+// and render the same payload twice.
+let _toolsRefreshInFlight = null;
+
 async function refreshTools() {
-    try {
-        const data = await api.getTools();
-        allTools = data.tools || [];
-        // Overrides are a separate record; failing to fetch them must not
-        // hide the tool list, so the badge simply stays absent.
+    if (_toolsRefreshInFlight) return _toolsRefreshInFlight;
+    _toolsRefreshInFlight = (async () => {
         try {
-            const listing = await api.listOverrides();
+            // Fetch the tool list and overrides in parallel; overrides are a
+            // separate record, and a failure there must not hide the list.
+            const [data, listing] = await Promise.all([
+                api.getTools(),
+                api.listOverrides().catch(() => ({ overrides: [] })),
+            ]);
+            allTools = data.tools || [];
             _overrideNames = new Set((listing.overrides || []).map((o) => o.name));
+            updateConnectionStatus(true);
+            updateNamespaceFilter(allTools);
+            // Re-apply the active search/filters: rendering allTools here
+            // left the controls showing a query that no longer applied.
+            filterTools();
+            return allTools;
         } catch (e) {
-            _overrideNames = new Set();
+            document.getElementById('tools-body').innerHTML =
+                `<tr><td colspan="7" class="empty-state"><div class="text-error">${escapeHtml(e.message)}</div></td></tr>`;
+            return null;
+        } finally {
+            _toolsRefreshInFlight = null;
         }
-        updateConnectionStatus(true);
-        updateNamespaceFilter(allTools);
-        // Re-apply the active search/filters: rendering allTools here
-        // left the controls showing a query that no longer applied.
-        filterTools();
-    } catch (e) {
-        document.getElementById('tools-body').innerHTML =
-            `<tr><td colspan="7" class="empty-state"><div class="text-error">${escapeHtml(e.message)}</div></td></tr>`;
-    }
+    })();
+    return _toolsRefreshInFlight;
 }
 
 // Tag color mapping for known ToolTag values
@@ -328,7 +339,21 @@ function updateToggleBtn() {
     }
 }
 
+// Coalesce rapid filter input into one render per animation frame.
+let _filterFrame = 0;
 function filterTools() {
+    if (typeof requestAnimationFrame === 'function') {
+        if (_filterFrame) return;
+        _filterFrame = requestAnimationFrame(() => {
+            _filterFrame = 0;
+            filterToolsNow();
+        });
+        return;
+    }
+    filterToolsNow();
+}
+
+function filterToolsNow() {
     const search = document.getElementById('tool-search').value.toLowerCase();
     const namespace = document.getElementById('namespace-filter').value;
     const status = document.getElementById('status-filter').value;
@@ -474,8 +499,7 @@ async function enableTool(name) {
     try {
         await api.enableTool(name);
         showToast(t('toast.toolEnabled', {name}), 'success');
-        refreshTools();
-        refreshStats();
+        refreshToolsView();
     } catch (e) {
         showToast(e.message, 'error');
         refreshTools();
@@ -486,8 +510,7 @@ async function disableTool(name, reason) {
     try {
         await api.disableTool(name, reason);
         showToast(t('toast.toolDisabled', {name}), 'success');
-        refreshTools();
-        refreshStats();
+        refreshToolsView();
     } catch (e) {
         showToast(e.message, 'error');
     }
@@ -506,8 +529,7 @@ async function enableNamespace(ns) {
         if (skipped.length) {
             showToast(t('toast.nsSkippedEnv', {count: skipped.length}), 'warning');
         }
-        refreshTools();
-        refreshStats();
+        refreshToolsView();
         if (typeof refreshSources === 'function') refreshSources();
     } catch (e) {
         showToast(e.message, 'error');
@@ -522,8 +544,7 @@ async function disableNamespace(ns, reason) {
             t('toast.nsDisabled', {name: ns, count: result.tools_affected ?? 0}),
             'success',
         );
-        refreshTools();
-        refreshStats();
+        refreshToolsView();
         if (typeof refreshSources === 'function') refreshSources();
     } catch (e) {
         showToast(e.message, 'error');
@@ -551,17 +572,21 @@ function showDisableNamespaceModal(ns) {
 
 
 // ============== Stats ==============
-async function refreshStats() {
+async function refreshStats(tools = null) {
     try {
-        const data = await api.getTools();
-        const tools = data.tools || [];
+        if (!tools) {
+            const data = await api.getTools();
+            tools = data.tools || [];
+        }
         const enabled = tools.filter(t => t.enabled).length;
         const disabled = tools.filter(t => !t.enabled).length;
         const namespaces = new Set(tools.map(t => t.namespace).filter(Boolean)).size;
         const deferred = tools.filter(t => t.defer);
 
         try {
-            const info = await api.getInfo();
+            const info = typeof getAdminInfo === 'function'
+                ? await getAdminInfo()
+                : await api.getInfo();
             _discoverEnabled = !!info.discover_enabled;
         } catch (e) {
             _discoverEnabled = false;
@@ -592,6 +617,15 @@ async function refreshStats() {
         document.getElementById('stats-grid').innerHTML =
             `<div class="stat-card"><div class="stat-label text-error">${escapeHtml(e.message)}</div></div>`;
     }
+}
+
+
+// Reload tools and stats from one /api/tools response.  Callers that change
+// tool state use this instead of invoking both refreshes, halving the traffic
+// and the number of table renders.
+async function refreshToolsView() {
+    const tools = await refreshTools();
+    if (tools) await refreshStats(tools);
 }
 
 
@@ -799,8 +833,7 @@ async function setDiscoveryMode(mode) {
     try {
         const data = await api.setDiscoveryMode(mode);
         setDiscoverEnabled(data.enabled);
-        await refreshTools();
-        refreshStats();
+        await refreshToolsView();
         await refreshDiscoveryCard();
         if (typeof _activeSchemaSubTab !== 'undefined' && _activeSchemaSubTab === 'discover') {
             loadDiscover();
@@ -818,8 +851,7 @@ async function enableToolDiscovery() {
         const result = await api.enableDiscovery();
         showToast(t('discovery.enabled', { count: result.registered?.length ?? 2 }), 'success');
         _discoverEnabled = true;
-        await refreshTools();
-        refreshStats();
+        await refreshToolsView();
         refreshDiscoveryCard();
         if (typeof _activeSchemaSubTab !== 'undefined' && _activeSchemaSubTab === 'discover') {
             loadDiscover();
@@ -841,8 +873,7 @@ async function disableToolDiscovery() {
                 : t('discovery.disabled'),
             result.unreachable ? 'warning' : 'success',
         );
-        await refreshTools();
-        refreshStats();
+        await refreshToolsView();
         refreshDiscoveryCard();
         if (typeof _activeSchemaSubTab !== 'undefined' && _activeSchemaSubTab === 'discover') {
             loadDiscover();

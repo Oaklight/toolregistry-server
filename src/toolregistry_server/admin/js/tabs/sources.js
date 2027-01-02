@@ -353,8 +353,8 @@ async function toggleSource(el, ns) {
         if (el.checked) await api.enableNamespace(ns);
         else await api.disableNamespace(ns, '');
         refreshSources();
-        if (typeof refreshTools === 'function') refreshTools();
-        if (typeof refreshStats === 'function') refreshStats();
+        if (typeof refreshToolsView === 'function') refreshToolsView();
+        else if (typeof refreshTools === 'function') refreshTools();
     } catch (e) {
         el.checked = !el.checked;
         if (typeof showToast === 'function') showToast(e.message, 'error');

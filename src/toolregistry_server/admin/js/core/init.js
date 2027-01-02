@@ -1,7 +1,9 @@
 // ============== Initialization ==============
 // Poll a cheap endpoint so an idle tab still notices a dead server.
-// A 401 is left alone: the token prompt owns that path.
+// A 401 is left alone: the token prompt owns that path.  Hidden tabs do not
+// poll: a background admin tab should cost no network or server work.
 async function checkConnection() {
+    if (document.hidden) return;
     try {
         const response = await fetch(API_BASE + '/api/info', { headers: api.getHeaders() });
         if (response.ok) updateConnectionStatus(true);
@@ -9,6 +11,21 @@ async function checkConnection() {
     } catch (e) {
         updateConnectionStatus(false);
     }
+}
+
+// Cache /api/info for the page lifetime.  Several panels read it (stats,
+// register form, state export); one fetch serves all of them, and a failed
+// fetch is retried on the next call.
+let _adminInfoPromise = null;
+function getAdminInfo({ force = false } = {}) {
+    if (force) _adminInfoPromise = null;
+    if (!_adminInfoPromise) {
+        _adminInfoPromise = api.getInfo().catch((error) => {
+            _adminInfoPromise = null;
+            throw error;
+        });
+    }
+    return _adminInfoPromise;
 }
 
 // Apply the deployment's admin branding (title/subtitle) from
@@ -55,9 +72,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Extensions load after the shell is usable: a slow or failing extension
     // must not delay the tools view.
     if (typeof AdminExtensions !== 'undefined') AdminExtensions.load();
-    refreshTools();
-    refreshStats();
+    refreshToolsView();
     setInterval(checkConnection, 30000);
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) checkConnection();
+    });
 });
 
 // Handle keyboard shortcuts

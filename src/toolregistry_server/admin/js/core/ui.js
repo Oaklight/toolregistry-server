@@ -18,8 +18,7 @@ function switchTab(tabName) {
 
     // Load data for the tab
     if (tabName === 'tools') {
-        refreshTools();
-        refreshStats();
+        refreshToolsView();
     } else if (tabName === 'logs') {
         refreshLogs();
         refreshLogStats();
